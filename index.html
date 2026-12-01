@@ -1,296 +1,1059 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>ESP32 RGB Voice Controller</title>
-  <style>
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: 24px;
-      padding: 24px;
-      background: #0f172a;
-      color: #f8fafc;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    }
-    .orb {
-      width: 150px;
-      height: 150px;
-      border-radius: 50%;
-      background: rgb(0, 0, 0);
-      border: 3px solid rgba(255, 255, 255, 0.15);
-      box-shadow: 0 0 40px rgba(0, 0, 0, 0.5);
-    }
-    .mic-btn {
-      width: 120px;
-      height: 120px;
-      border-radius: 50%;
-      border: none;
-      background: #2563eb;
-      color: #fff;
-      font-size: 16px;
-      font-weight: 700;
-      letter-spacing: 0.5px;
-      cursor: pointer;
-      box-shadow: 0 8px 24px rgba(37, 99, 235, 0.4);
-      transition: transform 0.15s ease, background 0.2s ease;
-    }
-    .mic-btn:active { transform: scale(0.95); }
-    .mic-btn.recording {
-      background: #dc2626;
-      box-shadow: 0 0 0 10px rgba(220, 38, 38, 0.25);
-    }
-    .text-row {
-      display: flex;
-      gap: 8px;
-      width: 100%;
-      max-width: 340px;
-    }
-    input[type="text"] {
-      flex: 1;
-      padding: 12px 14px;
-      border-radius: 10px;
-      border: 1px solid #334155;
-      background: #1e293b;
-      color: #f8fafc;
-      font-size: 16px;
-      outline: none;
-    }
-    .send-btn {
-      padding: 12px 18px;
-      border-radius: 10px;
-      border: none;
-      background: #334155;
-      color: #f8fafc;
-      font-size: 15px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .status {
-      min-height: 24px;
-      font-size: 14px;
-      color: #94a3b8;
-      text-align: center;
-      max-width: 340px;
-    }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Generator-set controller trainer: practise the keypad, menus, alarms and start/stop sequence of a genset control panel.">
+<title>Genset Control Trainer</title>
+<style>
+/* VOICE: a piece of equipment, not a web page - the panel fills the screen, nothing else competes
+   IDEA: the controller's front panel: monochrome display window, membrane-style keys, lamps
+   PICTURE: the panel itself, scaled to fit any screen, landscape or portrait
+   COLOUR: graphite panel, grey-green display, amber/red lamps, green/yellow/red mode keys
+   TYPE: system UI sans for keys, condensed mono-ish feel on the display via tabular figures */
+:root{color-scheme:dark;--u:1;--panel:#1c1e21;--key:#37393f;--edge:#5a5f64;--keytxt:#ebebeb;--lcd:#bccdb9;--lcdbar:#96aa91;--ink:#14201a;--amber:#ffbe00;--red:#e62828;--lampoff:#3a3a3a}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:#0e0f11;overflow:hidden}
+body{font:16px/1.3 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--keytxt);-webkit-user-select:none;user-select:none;touch-action:manipulation}
+#stage{position:fixed;inset:0;display:grid;place-items:center;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#panel{position:relative;background:var(--panel);border-radius:calc(var(--u)*10px);box-shadow:0 10px 40px #000a,inset 0 0 0 1px #2c2f34}
+.el{position:absolute}
+.key{display:grid;place-items:center;text-align:center;background:var(--key);color:var(--keytxt);border:1px solid var(--edge);border-radius:calc(var(--u)*6px);font-weight:600;font-size:calc(var(--u)*11px);line-height:1.1;cursor:pointer;padding:0;box-shadow:0 calc(var(--u)*2px) 0 #0008;touch-action:none}
+.key small{display:block;font-weight:500;font-size:.78em;opacity:.75}
+.key:active,.key.down{transform:translateY(calc(var(--u)*1px));box-shadow:none;filter:brightness(1.35)}
+.key:focus-visible{outline:3px solid #5fd3f3;outline-offset:2px}
+.key.round{border-radius:50%}
+.key.arrow{font-size:calc(var(--u)*15px)}
+.key.run{background:#1e963c;color:#fff}.key.auto{background:#ebc81e;color:#1e1e1e}.key.stop{background:#c82828;color:#fff}
+.key.mode-on{border:calc(var(--u)*3px) solid #fff}
+.key.okk{background:#464a50}
+.annbox{background:#26292d;border:1px solid #464a50;border-radius:calc(var(--u)*6px)}
+.lamp{border-radius:50%;background:var(--lampoff);box-shadow:inset 0 0 0 1px #0006}
+.lamp.on.a{background:var(--amber);box-shadow:0 0 calc(var(--u)*8px) var(--amber)}
+.lamp.on.r{background:var(--red);box-shadow:0 0 calc(var(--u)*8px) var(--red)}
+.foot{font-size:calc(var(--u)*9px);color:#82878c;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.foot button{background:none;border:0;color:#9aa1a8;font:inherit;text-decoration:underline;cursor:pointer;padding:4px}
+/* display window */
+.lcd{background:var(--lcd);border:calc(var(--u)*2px) solid #0a0a0a;border-radius:calc(var(--u)*4px);color:var(--ink);display:grid;grid-template-rows:1.15fr repeat(7,1fr) 1.05fr;font-size:calc(var(--u)*12.4px);font-variant-numeric:tabular-nums;overflow:hidden;transition:background .1s}
+.lcd.test{background:var(--ink)}
+.lcd .tb{background:var(--lcdbar);display:flex;justify-content:space-between;align-items:center;padding:0 .45em;font-weight:700;cursor:pointer;white-space:nowrap;overflow:hidden}
+.lcd .row{display:flex;align-items:center;gap:.5em;padding:0 .45em;white-space:nowrap;overflow:hidden}
+.lcd .row.hl{background:var(--ink);color:var(--lcd)}
+.lcd .l{flex:0 1 auto;overflow:hidden;text-overflow:clip}
+.lcd .bar{flex:1;height:.6em;background:var(--lcdbar);display:none}
+.lcd .bar i{display:block;height:100%;background:var(--ink)}
+.lcd .row.hasbar .bar{display:block}
+.lcd .row.hasbar .l{width:4.3em;flex:none}
+.lcd .row.hasbar .r{min-width:4.8em;text-align:right}
+.lcd .r{margin-left:auto;flex:none;font-weight:600}
+.lcd .dig{display:inline-block;width:.9em;text-align:center}
+.lcd .dig.cur{background:var(--ink);color:var(--lcd)}
+.lcd .sk{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--ink);align-items:center;font-size:.85em;font-weight:700;text-align:center}
+.lcd .pop{position:absolute;left:10%;right:10%;top:28%;bottom:30%;background:var(--lcd);border:calc(var(--u)*2px) solid var(--ink);display:none;flex-direction:column;justify-content:space-around;align-items:center;font-weight:700}
+.lcd .pop.show{display:flex}
+/* overlays: instructor drawer, help, PIN */
+.sheet{position:fixed;inset:0;background:#000b;display:none;justify-content:flex-end;z-index:10}
+.sheet.show{display:flex}
+.drawer{width:min(440px,100%);height:100%;overflow:auto;background:#16191d;border-left:1px solid #2e343c;padding:16px 18px 40px;-webkit-user-select:text;user-select:text;font-size:15px;color:#e8ecf1}
+.drawer h2{font:700 20px/1.2 system-ui,sans-serif;margin:0}
+.drawer h3{font:700 15px/1.3 system-ui,sans-serif;margin:18px 0 8px;color:#5fd3f3}
+.drawer .hd{display:flex;justify-content:space-between;align-items:center;gap:12px;position:sticky;top:-16px;background:#16191d;padding:6px 0 10px;z-index:1}
+.drawer .note{color:#8d97a3;font-size:13px}
+.btn{min-height:44px;padding:0 14px;border-radius:8px;border:1px solid #2e343c;background:#1f2329;color:#e8ecf1;font:600 15px system-ui,sans-serif;cursor:pointer}
+.btn.primary{background:#5fd3f3;color:#06222c;border-color:#5fd3f3}
+.btn.warn{border-color:#ffb020;color:#ffb020}
+.btn:focus-visible,.sw:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #5fd3f3;outline-offset:2px}
+.f{display:grid;grid-template-columns:1fr auto;gap:2px 12px;align-items:center;padding:10px 0;border-top:1px solid #2a2f36}
+.f .t{font-weight:600}.f .d{color:#8d97a3;font-size:13px}.f .c{color:#ffb020;font:12px ui-monospace,Consolas,monospace}
+.sw{grid-row:1/4;grid-column:2;width:56px;height:32px;border-radius:999px;border:1px solid #2e343c;background:#2a2f36;position:relative;cursor:pointer}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#9aa4af;transition:left .15s}
+.sw[aria-checked=true]{background:#ffb020;border-color:#ffb020}.sw[aria-checked=true]::after{left:27px;background:#1b1300}
+.rowf{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+input[type=text],input[type=password],input[type=number],select{min-height:44px;padding:0 10px;border-radius:8px;border:1px solid #2e343c;background:#0f1114;color:#e8ecf1;font-size:16px}
+input[type=range]{width:100%;height:44px;accent-color:#5fd3f3}
+.log{max-height:200px;overflow:auto;font:12px/1.5 ui-monospace,Consolas,monospace;color:#9aa4af;white-space:pre-wrap;background:#0f1114;border-radius:8px;padding:8px}
+.msg{color:#ffb020;min-height:20px;font-size:14px}
+.help{max-width:560px;margin:auto;background:#16191d;border:1px solid #2e343c;border-radius:12px;padding:20px;max-height:90vh;overflow:auto;-webkit-user-select:text;user-select:text;color:#e8ecf1;font-size:15px}
+.help table{width:100%;border-collapse:collapse;font-size:14px}.help td{border-top:1px solid #2a2f36;padding:6px 4px;vertical-align:top}.help td:first-child{white-space:nowrap;font-weight:600;width:9em}
+#helpSheet{justify-content:center;align-items:center;padding:16px}
+@media(prefers-reduced-motion:reduce){.sw::after{transition:none}.lcd{transition:none}}
+</style>
 </head>
 <body>
+<main id="stage"><div id="panel" aria-label="Generator set controller front panel"></div></main>
 
-  <div id="orb" class="orb"></div>
-
-  <button id="micBtn" class="mic-btn">TAP TO<br>SPEAK</button>
-
-  <div class="text-row">
-    <input id="textInput" type="text" placeholder="Or type a color / effect..." />
-    <button id="sendBtn" class="send-btn">Send</button>
+<!-- instructor drawer -->
+<div class="sheet" id="drawerSheet" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+  <div class="drawer" id="drawer">
+    <div class="hd"><h2 id="drawerTitle">Instructor</h2><button class="btn" id="closeDrawer">Close</button></div>
+    <div id="lockBox" hidden>
+      <p class="note">This trainer is locked by the instructor.</p>
+      <div class="rowf"><input type="password" id="unlockPin" inputmode="numeric" placeholder="PIN" autocomplete="off" aria-label="Instructor PIN"><button class="btn primary" id="unlockBtn">Unlock</button></div>
+      <div class="msg" id="lockMsg"></div>
+    </div>
+    <div id="instr">
+      <div class="msg" id="dmsg"></div>
+      <h3>Generator</h3>
+      <label for="load">Electrical load <b id="loadOut">0%</b></label>
+      <input type="range" id="load" min="0" max="100" value="0">
+      <div class="f"><div class="t">Remote start signal</div><button class="sw" role="switch" aria-checked="false" id="swRemote" aria-label="Remote start signal"></button><div class="d">Starts the engine when the panel is in AUTO. Removing it stops the engine after cooldown.</div></div>
+      <h3>Faults</h3>
+      <div id="faultList"></div>
+      <div class="rowf" id="presets" style="margin-top:8px"></div>
+      <h3>Delayed fault</h3>
+      <p class="note">Arms a fault that appears after the engine has run for a set time, so students start with a healthy engine.</p>
+      <div class="rowf"><select id="delayFault" aria-label="Fault to arm"></select><input type="number" id="delaySecs" min="0" max="3600" value="60" style="width:6em" aria-label="Seconds of running"><span class="note">s of running</span><button class="btn" id="armBtn">Arm</button></div>
+      <div class="note" id="armState">Nothing armed.</div>
+      <h3>Student link</h3>
+      <p class="note">A link that opens the trainer with a hidden fault armed. Students see a normal panel and have to diagnose it.</p>
+      <div class="rowf"><select id="linkFault" aria-label="Fault for the link"></select><input type="number" id="linkSecs" min="0" max="3600" value="30" style="width:6em" aria-label="Seconds of running before the fault"><span class="note">s</span></div>
+      <label class="rowf note" style="margin-top:6px"><input type="checkbox" id="linkLock" checked> Lock the instructor panel with my PIN</label>
+      <div class="rowf" style="margin-top:6px"><button class="btn primary" id="makeLink">Create link</button><button class="btn" id="copyLink">Copy</button></div>
+      <input type="text" id="linkOut" readonly aria-label="Student link" style="width:100%;margin-top:6px" placeholder="Link appears here">
+      <h3>Settings</h3>
+      <div class="rowf"><input type="password" id="setPin" inputmode="numeric" placeholder="New PIN" autocomplete="off" aria-label="New instructor PIN" style="width:9em"><button class="btn" id="savePin">Set PIN</button><span class="note" id="pinState"></span></div>
+      <div class="f"><div class="t">Horn sound</div><button class="sw" role="switch" aria-checked="false" id="swHorn" aria-label="Horn sound"></button><div class="d">Beeps while an alarm is unacknowledged, like the panel's horn output.</div></div>
+      <div class="rowf" style="margin-top:10px"><button class="btn warn" id="clearAll">Clear all faults</button><button class="btn" id="clearLog">Clear event log</button><button class="btn" id="defaults">Default setpoints</button></div>
+      <h3>Lesson log</h3>
+      <div class="rowf" style="margin-bottom:6px"><button class="btn" id="copyLog">Copy log</button></div>
+      <div class="log" id="lessonLog">No events yet.</div>
+    </div>
   </div>
+</div>
 
-  <div id="status" class="status">Ready</div>
+<!-- help -->
+<div class="sheet" id="helpSheet" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+  <div class="help">
+    <h2 id="helpTitle" style="margin-top:0">How to use the trainer</h2>
+    <table>
+      <tr><td>RUN / AUTO / STOP</td><td>Control mode. AUTO runs when the remote start signal is on (set in the instructor panel).</td></tr>
+      <tr><td>Hold STOP 5 s</td><td>During cooldown: asks to bypass the cooldown. OK = yes, ESC = no.</td></tr>
+      <tr><td>ACK</td><td>Acknowledges alarms: flashing lamps go solid, the horn stops.</td></tr>
+      <tr><td>RESET</td><td>Resets latched shutdowns once the cause has gone.</td></tr>
+      <tr><td>LOG</td><td>Event log. Arrows select, OK shows detail, ESC returns.</td></tr>
+      <tr><td>AC / ENGINE</td><td>Overview pages. PG DN / PG UP (or the arrows) for page 2.</td></tr>
+      <tr><td>MENU</td><td>Main menu: View, Control, Configure, Software Info, Preferences.</td></tr>
+      <tr><td>Setpoints</td><td>Configure &gt; All Setpoints. Left/right picks a digit, up/down changes it, OK saves.</td></tr>
+      <tr><td>Lamp test</td><td>Preferences &gt; Lamp Test, hold OK.</td></tr>
+      <tr><td>Instructor panel</td><td>Press and hold the display's title bar for 3 seconds.</td></tr>
+      <tr><td>Keyboard</td><td>Arrows, Enter = OK, Esc = ESC, 1–4 = F1–F4.</td></tr>
+    </table>
+    <p class="note" style="color:#8d97a3;font-size:13px">A training simulator. Menu structure and key behaviour are modelled on the EMCP 4.3/4.4 Application and Installation Guide; it is not affiliated with or endorsed by Caterpillar. Setpoint defaults are training values, not factory values.</p>
+    <button class="btn primary" id="closeHelp">Close</button>
+  </div>
+</div>
 
-  <script>
-    const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxl636GP8JLucuYb0kZ4c8Z6Du7IcjW2ByxPyIoxTO8pB6wUzfTuLR75oe0UhJwoo_g/exec';
+<script>
+{
+/* ==========================================================================
+   Genset trainer model - JavaScript port of the board firmware
+   (trainer_sim.c engine/generator, j1939_ecu.c fault-code rules, genset_ctrl.c).
+   No DOM access: the page includes this inline; tests run it in Node.
+   ========================================================================== */
+const ENG = { STOPPED: 0, STARTING: 1, RUNNING: 2, STOPPING: 3 };
+const FAULT = {
+  COOLANT_OPEN: 0, COOLANT_SHORT: 1, OIL_ERRATIC: 2, OVERHEAT: 3, LOW_OIL: 4,
+  CHARGING: 5, ECU_OFFLINE: 6, CAN_TERM: 7, NO_START: 12
+};
+const has = (m, bit) => ((m >>> bit) & 1) === 1;
 
-    const orb = document.getElementById('orb');
-    const micBtn = document.getElementById('micBtn');
-    const textInput = document.getElementById('textInput');
-    const sendBtn = document.getElementById('sendBtn');
-    const statusEl = document.getElementById('status');
+/* ---------------- engine + generator (genset mode) ---------------- */
+const IDLE = 650, RATED_RPM = 1800, CRANK_RPM = 150, FIRE_AFTER = 2.5;
+const RATED_KW = 200, RATED_V = 480, PF_LOAD = 0.85;
 
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    let recognition = null;
-    let isListening = false;
+function makeEngine(hours) {
+  return { state: ENG.STOPPED, rpm: 0, coolant: 20, battery: 12.6, crankT: 0, hours: hours || 1234.5, lastLoad: 0 };
+}
 
-    // Live orb animation state
-    let orbState = { r: 0, g: 0, b: 0, effect: 'solid', speed: 5, startTime: performance.now() };
-    let lastFlickerTime = 0;
-    let flickerColor = { r: 255, g: 80, b: 0 };
+function engineStep(e, dt, faults, loadPct, runReq, rnd) {
+  rnd = rnd || Math.random;
+  let load = 0;
+  switch (e.state) {
+    case ENG.STOPPED:
+      e.rpm += (0 - e.rpm) * (dt / 0.5);
+      if (runReq) { e.state = ENG.STARTING; e.crankT = 0; }
+      break;
+    case ENG.STARTING:
+      e.rpm += (CRANK_RPM - e.rpm) * (dt / 0.3);
+      e.crankT += dt;
+      if (!runReq) e.state = ENG.STOPPED;
+      else if (e.crankT >= FIRE_AFTER && !has(faults, FAULT.NO_START)) e.state = ENG.RUNNING;
+      break;
+    case ENG.RUNNING:
+      if (!runReq) { e.state = ENG.STOPPING; break; }
+      load = loadPct / 100;
+      if (e.rpm > 1500) e.rpm -= (load - e.lastLoad) * 200;       // load step -> speed dip
+      e.rpm += (RATED_RPM - e.rpm) * (dt / 0.7);
+      break;
+    default: // STOPPING
+      e.rpm += (0 - e.rpm) * (dt / 1.2);
+      if (e.rpm < 30) { e.rpm = 0; e.state = ENG.STOPPED; }
+      if (runReq && e.rpm < 30) { e.state = ENG.STARTING; e.crankT = 0; }
+  }
+  if (e.rpm < 0) e.rpm = 0;
+  e.lastLoad = load;
+  const running = e.state === ENG.RUNNING;
 
-    function setOrbVisual(r, g, b) {
-      r = Math.max(0, Math.min(255, Math.round(r)));
-      g = Math.max(0, Math.min(255, Math.round(g)));
-      b = Math.max(0, Math.min(255, Math.round(b)));
-      orb.style.background = `rgb(${r}, ${g}, ${b})`;
-      orb.style.boxShadow = `0 0 45px rgba(${r}, ${g}, ${b}, 0.75)`;
+  if (running) {
+    let t = 85 + 8 * load;
+    if (has(faults, FAULT.OVERHEAT)) t = 118;
+    e.coolant += (t - e.coolant) * (dt / 90);
+  } else {
+    e.coolant += (20 - e.coolant) * (dt / 600);
+  }
+
+  let bt, tau = 5;
+  if (e.state === ENG.STARTING) { bt = 10.4; tau = 0.3; }
+  else if (running) { bt = has(faults, FAULT.CHARGING) ? 11.6 : 13.9; tau = has(faults, FAULT.CHARGING) ? 60 : 5; }
+  else bt = 12.6;
+  e.battery += (bt - e.battery) * (dt / tau);
+  if (running) e.hours += dt / 3600;
+
+  const v = {
+    state: e.state, hours: e.hours, load: loadPct,
+    rpm: e.rpm > 5 ? Math.round(e.rpm + (rnd() - 0.5) * 6) : 0,
+    coolant: e.coolant,
+    coolantErr: has(faults, FAULT.COOLANT_OPEN) || has(faults, FAULT.COOLANT_SHORT),
+    battery: e.battery,
+    vll: 0, vln: 0, amps: 0, hz: 0, kw: 0, kva: 0, pf: 1
+  };
+  if (has(faults, FAULT.COOLANT_OPEN)) v.coolant = -40;
+  if (has(faults, FAULT.COOLANT_SHORT)) v.coolant = 150;
+  let oil = 0.175 * e.rpm;
+  if (has(faults, FAULT.LOW_OIL)) oil *= 0.35;
+  if (has(faults, FAULT.OIL_ERRATIC) && rnd() < 0.4) oil = rnd() * 700;
+  v.oil = Math.round(oil);
+  v.oilErr = has(faults, FAULT.OIL_ERRATIC);
+
+  if (e.rpm > 1200) {
+    const vll = Math.min(RATED_V * (e.rpm / RATED_RPM), RATED_V * 1.05);
+    v.vll = Math.round(vll + (rnd() - 0.5) * 2);
+    v.vln = Math.round(vll / Math.sqrt(3));
+    v.hz = e.rpm / 30;
+    const kw = running ? load * RATED_KW : 0;
+    v.pf = kw > 1 ? PF_LOAD : 1;
+    v.kw = Math.round(kw);
+    v.kva = Math.round(kw / v.pf);
+    v.amps = Math.round((kw / v.pf) * 1000 / (Math.sqrt(3) * vll));
+  } else if (e.rpm > 100) {
+    v.hz = e.rpm / 30;
+    v.vll = Math.round(e.rpm * 0.02);
+    v.vln = Math.round(v.vll / 2);
+  }
+  v.dataValid = !has(faults, FAULT.ECU_OFFLINE) && !(has(faults, FAULT.CAN_TERM) && rnd() < 0.3);
+  return v;
+}
+
+/* ---------------- engine ECU fault codes (J1939 DM1 rules) ---------------- */
+const ecuState = { battLowT: 0 };
+function ecuDtcs(faults, v, dt) {
+  // battery code only after 10 s below threshold while running (not just after cranking)
+  ecuState.battLowT = (v.state === ENG.RUNNING && v.battery < 12.2) ? ecuState.battLowT + (dt || 0) : 0;
+  const coolErr = has(faults, FAULT.COOLANT_OPEN) || has(faults, FAULT.COOLANT_SHORT);
+  const out = [];
+  if (has(faults, FAULT.COOLANT_OPEN)) out.push({ spn: 110, fmi: 3 });
+  if (has(faults, FAULT.COOLANT_SHORT)) out.push({ spn: 110, fmi: 4 });
+  if (has(faults, FAULT.OIL_ERRATIC)) out.push({ spn: 100, fmi: 2 });
+  if (!coolErr && v.coolant >= 105) out.push({ spn: 110, fmi: 0 });
+  if (has(faults, FAULT.LOW_OIL) && v.state === ENG.RUNNING) out.push({ spn: 100, fmi: 1 });
+  if (ecuState.battLowT >= 10) out.push({ spn: 168, fmi: 1 });
+  return out;
+}
+
+/* ---------------- genset controller (port of genset_ctrl.c) ---------------- */
+const MODE = { STOP: 0, RUN: 1, AUTO: 2 };
+const CS = { STOPPED: 0, STARTING: 1, CRANK_REST: 2, RUNNING: 3, COOLDOWN: 4, STOPPING: 5 };
+const EVT = { WARNING: 0, SHUTDOWN: 1 };
+const EVS = { PRESENT: 0, ACTIVE: 1, INACTIVE: 2 };
+const LAMP = { OFF: 0, SOLID: 1, FLASH: 2 };
+
+const EV_DEFS = {
+  LOW_OIL_WARN:   { name: 'LOW OIL PRESSURE WARNING',    type: EVT.WARNING,  delay: 3 },
+  LOW_OIL_SD:     { name: 'LOW OIL PRESSURE SHUTDOWN',   type: EVT.SHUTDOWN, delay: 2 },
+  HIGH_COOL_WARN: { name: 'HIGH COOLANT TEMP WARNING',   type: EVT.WARNING,  delay: 3 },
+  HIGH_COOL_SD:   { name: 'HIGH COOLANT TEMP SHUTDOWN',  type: EVT.SHUTDOWN, delay: 2 },
+  OVERSPEED_SD:   { name: 'ENGINE OVERSPEED SHUTDOWN',   type: EVT.SHUTDOWN, delay: 0.3 },
+  FAIL_TO_START:  { name: 'FAIL TO START (OVERCRANK)',   type: EVT.SHUTDOWN, delay: 0 },
+  LOW_BATT_WARN:  { name: 'LOW BATTERY VOLTAGE WARNING', type: EVT.WARNING,  delay: 10 },
+  ECM_LINK:       { name: 'ENGINE ECM DATA LINK FAIL',   type: EVT.WARNING,  delay: 3 }
+};
+
+const SP_DEFAULTS = [
+  { key: 'cooldown',  name: 'COOLDOWN DURATION',        unit: 'min', value: 1,    min: 0,    max: 30,   dec: 0 },
+  { key: 'crankTime', name: 'CRANK DURATION',           unit: 's',   value: 10,   min: 5,    max: 30,   dec: 0 },
+  { key: 'cranks',    name: 'NUMBER OF CRANKS',         unit: '',    value: 3,    min: 1,    max: 6,    dec: 0 },
+  { key: 'oilWarn',   name: 'LOW OIL PRES WARNING',     unit: 'kPa', value: 205,  min: 0,    max: 700,  dec: 0 },
+  { key: 'oilSd',     name: 'LOW OIL PRES SHUTDOWN',    unit: 'kPa', value: 140,  min: 0,    max: 700,  dec: 0 },
+  { key: 'coolWarn',  name: 'HIGH COOLANT TEMP WARN',   unit: 'C',   value: 102,  min: 50,   max: 130,  dec: 0 },
+  { key: 'coolSd',    name: 'HIGH COOLANT TEMP SHUTDN', unit: 'C',   value: 107,  min: 50,   max: 130,  dec: 0 },
+  { key: 'overspeed', name: 'OVERSPEED',                unit: 'rpm', value: 2070, min: 1000, max: 2500, dec: 0 },
+  { key: 'battLow',   name: 'LOW BATTERY VOLTAGE',      unit: 'V',   value: 120,  min: 80,   max: 150,  dec: 1 }
+];
+
+function dtcText(spn, fmi) {
+  const k = spn + '/' + fmi;
+  return ({
+    '110/3': 'COOLANT TEMP SENSOR HIGH', '110/4': 'COOLANT TEMP SENSOR LOW', '110/0': 'ECM: COOLANT TEMP HIGH',
+    '100/2': 'OIL PRES SENSOR ERRATIC', '100/1': 'ECM: OIL PRESSURE LOW', '168/1': 'ECM: BATTERY VOLTAGE LOW'
+  })[k] || 'ENGINE ECM DIAGNOSTIC';
+}
+
+function makeController() {
+  return {
+    mode: MODE.STOP, state: CS.STOPPED, runRequest: false, loadPct: 0, crankAttempt: 0,
+    stateT: 0, cooldownLeft: 0, remoteStart: false, cranks: 0, starts: 0,
+    amber: LAMP.OFF, red: LAMP.OFF, horn: false, lampTest: false,
+    events: [], seq: 0, condT: {}, runT: 0,
+    sp: SP_DEFAULTS.map(s => Object.assign({ def: s.value }, s)),
+    psi: false, fahrenheit: false, msg: '', msgT: 0, v: null, dataOk: false
+  };
+}
+
+const spVal = (g, key) => g.sp.find(s => s.key === key).value;
+function say(g, m) { g.msg = m; g.msgT = 4; }
+
+function findCode(g, code) { return g.events.find(e => e.code === code); }
+function findDtc(g, spn, fmi) { return g.events.find(e => !e.code && e.spn === spn && e.fmi === fmi); }
+
+function allocEvent(g) {
+  if (g.events.length < 20) { const e = {}; g.events.push(e); return e; }
+  const inactive = g.events.filter(e => e.status === EVS.INACTIVE).sort((a, b) => a.seq - b.seq);
+  if (!inactive.length) return null;
+  const e = inactive[0];
+  Object.keys(e).forEach(k => delete e[k]);
+  return e;
+}
+
+function raise(g, e) {
+  e.status = EVS.PRESENT; e.acked = false; e.count = (e.count || 0) + 1;
+  e.lastH = g.v.hours; e.seq = ++g.seq;
+}
+
+function occurCode(g, code) {
+  let e = findCode(g, code);
+  if (e && e.status === EVS.PRESENT) return;
+  if (!e) {
+    e = allocEvent(g); if (!e) return;
+    Object.assign(e, { code, name: EV_DEFS[code].name, type: EV_DEFS[code].type, firstH: g.v.hours, count: 0 });
+  }
+  raise(g, e);
+}
+
+function clearCondition(e) {
+  if (!e || e.status !== EVS.PRESENT) return;
+  e.status = e.type === EVT.SHUTDOWN ? EVS.ACTIVE : EVS.INACTIVE;     // shutdowns latch
+}
+
+function updateDtcEvents(g, dtcs) {
+  for (const d of dtcs) {
+    let e = findDtc(g, d.spn, d.fmi);
+    if (e && e.status === EVS.PRESENT) continue;
+    if (!e) {
+      e = allocEvent(g); if (!e) continue;
+      Object.assign(e, { code: null, spn: d.spn, fmi: d.fmi, name: dtcText(d.spn, d.fmi), type: EVT.WARNING, firstH: g.v.hours, count: 0 });
     }
+    raise(g, e);
+  }
+  for (const e of g.events) {
+    if (e.code || e.status !== EVS.PRESENT) continue;
+    if (!dtcs.some(d => d.spn === e.spn && d.fmi === e.fmi)) clearCondition(e);
+  }
+}
 
-    function hsvToRgb(h, s, v) {
-      const c = v * s;
-      const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
-      const m = v - c;
-      let rf = 0, gf = 0, bf = 0;
+function anyShutdown(g) {
+  return g.events.some(e => e.type === EVT.SHUTDOWN && (e.status === EVS.PRESENT || e.status === EVS.ACTIVE));
+}
 
-      if (h < 60)       { rf = c; gf = x; bf = 0; }
-      else if (h < 120) { rf = x; gf = c; bf = 0; }
-      else if (h < 180) { rf = 0; gf = c; bf = x; }
-      else if (h < 240) { rf = 0; gf = x; bf = c; }
-      else if (h < 300) { rf = x; gf = 0; bf = c; }
-      else              { rf = c; gf = 0; bf = x; }
-
-      return [(rf + m) * 255, (gf + m) * 255, (bf + m) * 255];
+function updateLamps(g) {
+  let aOn = false, aFl = false, rOn = false, rFl = false;
+  for (const e of g.events) {
+    if (e.type === EVT.WARNING) {
+      if (e.status === EVS.PRESENT) aOn = true;
+      if (!e.acked) aOn = aFl = true;               // stays lit until acknowledged
+    } else {
+      if (e.status !== EVS.INACTIVE) rOn = true;
+      if (!e.acked && e.status !== EVS.INACTIVE) rOn = rFl = true;
     }
+  }
+  g.amber = aFl ? LAMP.FLASH : aOn ? LAMP.SOLID : LAMP.OFF;
+  g.red = rFl ? LAMP.FLASH : rOn ? LAMP.SOLID : LAMP.OFF;
+  g.horn = aFl || rFl;
+  if (g.lampTest) g.amber = g.red = LAMP.SOLID;
+}
 
-    function animateOrb(now) {
-      const elapsedMs = now - orbState.startTime;
-      const t = elapsedMs / 1000;
-      const spd = orbState.speed / 5;
-      const { r, g, b, effect } = orbState;
+function condition(g, code, active, dt) {
+  if (active) {
+    g.condT[code] = (g.condT[code] || 0) + dt;
+    if (g.condT[code] >= EV_DEFS[code].delay) occurCode(g, code);
+  } else {
+    g.condT[code] = 0;
+    clearCondition(findCode(g, code));
+  }
+}
 
-      switch (effect) {
-        case 'breathe': {
-          const wave = 0.5 - 0.5 * Math.cos(t * 2.0 * spd);
-          const scale = 0.10 + 0.90 * wave;
-          setOrbVisual(r * scale, g * scale, b * scale);
-          break;
-        }
-        case 'pulse': {
-          const cycle = (t * 1.1 * spd) % 1.0;
-          let scale = 0.08;
-          if (cycle < 0.15) {
-            scale = Math.sin((cycle / 0.15) * Math.PI);
-          } else if (cycle > 0.22 && cycle < 0.37) {
-            scale = 0.7 * Math.sin(((cycle - 0.22) / 0.15) * Math.PI);
-          }
-          setOrbVisual(r * scale, g * scale, b * scale);
-          break;
-        }
-        case 'fireplace': {
-          if (now - lastFlickerTime >= 100 / spd) {
-            lastFlickerTime = now;
-            const inten = 0.35 + Math.random() * 0.65;
-            flickerColor.r = 255 * inten;
-            flickerColor.g = (35 + Math.random() * 65) * inten;
-            flickerColor.b = 0;
-          }
-          setOrbVisual(flickerColor.r, flickerColor.g, flickerColor.b);
-          break;
-        }
-        case 'police': {
-          const step = Math.floor((elapsedMs * spd) / 120) % 4;
-          if (step === 0)      setOrbVisual(255, 0, 0);
-          else if (step === 2) setOrbVisual(0, 0, 255);
-          else                 setOrbVisual(0, 0, 0);
-          break;
-        }
-        case 'rainbow': {
-          const h = (t * 90 * spd) % 360;
-          const [rr, gg, bb] = hsvToRgb(h, 1.0, 1.0);
-          setOrbVisual(rr, gg, bb);
-          break;
-        }
-        case 'solid':
-        default:
-          setOrbVisual(r, g, b);
-          break;
+function protections(g, dt) {
+  const v = g.v;
+  const engRunning = g.dataOk && v.state === ENG.RUNNING;
+  g.runT = engRunning ? g.runT + dt : 0;
+  const oilArmed = g.runT >= 10 && !v.oilErr;          // oil checked after warm-up delay
+  const coolOk = g.dataOk && !v.coolantErr;
+  condition(g, 'LOW_OIL_WARN', oilArmed && v.oil < spVal(g, 'oilWarn'), dt);
+  condition(g, 'LOW_OIL_SD', oilArmed && v.oil < spVal(g, 'oilSd'), dt);
+  condition(g, 'HIGH_COOL_WARN', coolOk && v.coolant >= spVal(g, 'coolWarn'), dt);
+  condition(g, 'HIGH_COOL_SD', coolOk && v.coolant >= spVal(g, 'coolSd'), dt);
+  condition(g, 'OVERSPEED_SD', g.dataOk && v.rpm >= spVal(g, 'overspeed'), dt);
+  condition(g, 'LOW_BATT_WARN', g.dataOk && v.state !== ENG.STARTING && g.state !== CS.STARTING &&
+            v.battery * 10 < spVal(g, 'battLow'), dt);
+  condition(g, 'ECM_LINK', !g.dataOk, dt);
+}
+
+function enter(g, s) { g.state = s; g.stateT = 0; }
+const wantRun = g => g.mode === MODE.RUN || (g.mode === MODE.AUTO && g.remoteStart);
+
+function gcTick(g, dt, v, linkUp, dtcs, requestedLoad) {
+  g.v = v;
+  g.dataOk = linkUp && v.dataValid;
+  if (g.msgT > 0) g.msgT -= dt;
+  g.stateT += dt;
+  protections(g, dt);
+  updateDtcEvents(g, g.dataOk ? dtcs : []);
+
+  const sd = anyShutdown(g);
+  const engRunning = g.dataOk && v.state === ENG.RUNNING;
+  if (sd && g.state !== CS.STOPPED && g.state !== CS.STOPPING) {
+    enter(g, CS.STOPPING); g.mode = MODE.STOP; say(g, 'SHUTDOWN - SEE EVENT LOG');
+  }
+
+  switch (g.state) {
+    case CS.STOPPED:
+      g.runRequest = false;
+      if (wantRun(g)) {
+        if (sd) { if (g.mode === MODE.RUN) { g.mode = MODE.STOP; say(g, 'RESET SHUTDOWN TO START'); } }
+        else { g.crankAttempt = 1; g.cranks++; enter(g, CS.STARTING); }
       }
-
-      requestAnimationFrame(animateOrb);
-    }
-
-    function updateOrb(data) {
-      if (data.error) {
-        statusEl.textContent = 'Error: ' + data.error;
-        return;
+      break;
+    case CS.STARTING:
+      g.runRequest = true;
+      if (!wantRun(g)) enter(g, CS.STOPPING);
+      else if (engRunning) { g.starts++; enter(g, CS.RUNNING); }
+      else if (g.stateT >= spVal(g, 'crankTime')) {
+        g.runRequest = false;
+        if (g.crankAttempt >= spVal(g, 'cranks')) {
+          occurCode(g, 'FAIL_TO_START');
+          clearCondition(findCode(g, 'FAIL_TO_START'));     // latched: ACTIVE
+          g.mode = MODE.STOP; say(g, 'FAIL TO START'); enter(g, CS.STOPPING);
+        } else enter(g, CS.CRANK_REST);
       }
-      const r = data.red ?? 0;
-      const g = data.green ?? 0;
-      const b = data.blue ?? 0;
-      const eff = data.effect || 'solid';
-      const spd = Math.max(1, Math.min(10, data.speed || 5));
+      break;
+    case CS.CRANK_REST:
+      g.runRequest = false;
+      if (!wantRun(g)) enter(g, CS.STOPPED);
+      else if (g.stateT >= spVal(g, 'crankTime')) { g.crankAttempt++; g.cranks++; enter(g, CS.STARTING); }
+      break;
+    case CS.RUNNING:
+      g.runRequest = true;
+      if (!wantRun(g)) {
+        if (spVal(g, 'cooldown') > 0) { g.cooldownLeft = spVal(g, 'cooldown') * 60; enter(g, CS.COOLDOWN); }
+        else enter(g, CS.STOPPING);
+      } else if (g.dataOk && v.state === ENG.STOPPED) enter(g, CS.STOPPED);
+      break;
+    case CS.COOLDOWN:
+      g.runRequest = true;
+      g.cooldownLeft -= dt;
+      if (wantRun(g)) enter(g, CS.RUNNING);
+      else if (g.cooldownLeft <= 0) enter(g, CS.STOPPING);
+      break;
+    default: // STOPPING
+      g.runRequest = false;
+      if ((!g.dataOk || v.state === ENG.STOPPED || v.rpm < 30) && g.stateT > 1) enter(g, CS.STOPPED);
+  }
+  g.loadPct = g.state === CS.RUNNING ? requestedLoad : 0;
+  updateLamps(g);
+}
 
-      orbState = { r, g, b, effect: eff, speed: spd, startTime: performance.now() };
-      statusEl.textContent = `RGB(${r}, ${g}, ${b}) • ${eff} (speed ${spd})`;
+/* keys */
+function keyRun(g) { g.mode = MODE.RUN; if (anyShutdown(g)) say(g, 'RESET SHUTDOWN TO START'); }
+function keyAuto(g) { g.mode = MODE.AUTO; if (!g.remoteStart) say(g, 'AUTO: WAITING FOR REMOTE START'); }
+function keyStop(g) { g.mode = MODE.STOP; }
+function keyAck(g) { g.events.forEach(e => { e.acked = true; }); updateLamps(g); }
+function keyReset(g) {
+  let n = 0;
+  for (const e of g.events) if (e.status === EVS.ACTIVE) { e.status = EVS.INACTIVE; e.acked = true; n++; }
+  say(g, n ? 'INACTIVE EVENTS RESET' : (anyShutdown(g) ? 'CONDITION STILL PRESENT' : 'NOTHING TO RESET'));
+  updateLamps(g);
+}
+function bypassCooldown(g) { if (g.state === CS.COOLDOWN) { g.cooldownLeft = 0; say(g, 'COOLDOWN BYPASSED'); } }
+function resetCounters(g) { g.cranks = g.starts = 0; say(g, 'COUNTERS RESET'); }
+
+const STATE_NAMES = ['STOPPED', 'STARTING', 'CRANK REST', 'RUNNING', 'COOLDOWN', 'STOPPING'];
+const MODE_NAMES = ['STOP', 'RUN', 'AUTO'];
+const STATUS_NAMES = ['PRESENT', 'ACTIVE', 'INACTIVE'];
+function sortedEvents(g) {
+  return g.events.filter(e => e.name).slice().sort((a, b) => a.status - b.status || b.seq - a.seq);
+}
+
+/* Node test hook */
+if (typeof module !== 'undefined') {
+  module.exports = { ENG, FAULT, MODE, CS, EVT, EVS, LAMP, makeEngine, engineStep, ecuDtcs, makeController,
+    gcTick, keyRun, keyAuto, keyStop, keyAck, keyReset, bypassCooldown, resetCounters, sortedEvents,
+    STATE_NAMES, MODE_NAMES, STATUS_NAMES, spVal };
+}
+
+
+/* ======================================================================
+   Panel UI
+   ====================================================================== */
+const $ = id => document.getElementById(id);
+const panel = $('panel');
+
+/* ---------- persistent settings (this browser only) ---------- */
+const STORE = 'gensetTrainer.v1';
+let store = {};
+try { store = JSON.parse(localStorage.getItem(STORE) || '{}') || {}; } catch (e) { store = {}; }
+function save() {
+  store.sp = g.sp.map(s => s.value); store.psi = g.psi; store.F = g.fahrenheit;
+  store.cranks = g.cranks; store.starts = g.starts; store.hours = eng.hours;
+  try { localStorage.setItem(STORE, JSON.stringify(store)); } catch (e) { /* private mode etc. */ }
+}
+
+const eng = makeEngine(typeof store.hours === 'number' ? store.hours : 1234.5);
+const g = makeController();
+if (Array.isArray(store.sp)) store.sp.forEach((v, i) => { const s = g.sp[i]; if (s && v >= s.min && v <= s.max) s.value = v; });
+g.psi = !!store.psi; g.fahrenheit = !!store.F;
+g.cranks = store.cranks | 0; g.starts = store.starts | 0;
+
+/* ---------- trainer inputs (instructor) ---------- */
+const sim = { faults: 0, load: 0, armed: null, runTime: 0, horn: !!store.horn, canRec: 0 };
+
+/* ---------- panel elements and layouts ---------- */
+const KEYS = ['F1','F2','F3','F4','CONTROL','AC','ENGINE','MENU','ACK','RESET','LOG','RUN','AUTO','STOP','ESC','UP','DOWN','LEFT','RIGHT','OK'];
+const LABEL = { F1:'F1', F2:'F2', F3:'F3', F4:'F4', CONTROL:'⚙<small>CONTROL</small>', AC:'∿<small>AC</small>', ENGINE:'⛭<small>ENGINE</small>',
+  MENU:'⌂<small>MENU</small>', ACK:'ACK', RESET:'RESET', LOG:'LOG', RUN:'RUN', AUTO:'AUTO', STOP:'STOP', ESC:'ESC',
+  UP:'▲', DOWN:'▼', LEFT:'◀', RIGHT:'▶', OK:'OK' };
+const ARIA = { CONTROL:'Control', AC:'AC overview', ENGINE:'Engine overview', MENU:'Main menu', ACK:'Acknowledge', RESET:'Event reset',
+  LOG:'Event log', UP:'Up', DOWN:'Down', LEFT:'Left', RIGHT:'Right', ESC:'Escape', OK:'OK' };
+
+/* x, y, w, h in panel units. Landscape follows the 4" board (480 x 320). */
+const LAYOUT = {
+  land: { W: 480, H: 320, e: {
+    lcd:[6,6,282,180], foot:[12,290,276,26], annbox:[296,6,178,128], lampA:[321,12,10,10], lampR:[380,12,10,10],
+    ACK:[300,26,52,38], RESET:[359,26,52,38], LOG:[418,26,52,38],
+    RUN:[302,72,50,50], AUTO:[360,72,50,50], STOP:[418,72,50,50],
+    ESC:[300,140,40,40], UP:[370,158,44,44], DOWN:[370,254,44,44], LEFT:[322,206,44,44], RIGHT:[418,206,44,44], OK:[368,204,48,48],
+    F1:[10,192,62,36], F2:[80,192,62,36], F3:[150,192,62,36], F4:[220,192,62,36],
+    CONTROL:[10,236,62,46], AC:[80,236,62,46], ENGINE:[150,236,62,46], MENU:[220,236,62,46] } },
+  port: { W: 320, H: 612, e: {
+    lcd:[6,6,308,196], foot:[12,580,296,26], annbox:[6,308,308,64], lampA:[55,313,10,10], lampR:[155,313,10,10],
+    ACK:[12,326,96,40], RESET:[112,326,96,40], LOG:[212,326,96,40],
+    RUN:[30,382,60,60], AUTO:[130,382,60,60], STOP:[230,382,60,60],
+    ESC:[26,452,52,52], UP:[155,439,50,50], DOWN:[155,551,50,50], LEFT:[99,495,50,50], RIGHT:[211,495,50,50], OK:[154,494,52,52],
+    F1:[6,210,72,38], F2:[84.5,210,72,38], F3:[163,210,72,38], F4:[241.5,210,72,38],
+    CONTROL:[6,254,72,48], AC:[84.5,254,72,48], ENGINE:[163,254,72,48], MENU:[241.5,254,72,48] } }
+};
+
+const els = {};
+function mk(id, tag, cls, html) {
+  const d = document.createElement(tag); d.className = 'el ' + (cls || ''); if (html != null) d.innerHTML = html;
+  panel.appendChild(d); els[id] = d; return d;
+}
+mk('annbox', 'div', 'annbox');
+mk('lampA', 'div', 'lamp a').setAttribute('aria-label', 'Amber warning lamp');
+mk('lampR', 'div', 'lamp r').setAttribute('aria-label', 'Red shutdown lamp');
+for (const k of KEYS) {
+  const cls = 'key' + (['RUN','AUTO','STOP','ESC','OK'].includes(k) ? ' round' : '') +
+              (['UP','DOWN','LEFT','RIGHT'].includes(k) ? ' arrow' : '') +
+              ({ RUN:' run', AUTO:' auto', STOP:' stop', OK:' okk' }[k] || '');
+  const b = mk(k, 'button', cls, LABEL[k]);
+  b.type = 'button'; b.dataset.k = k; b.setAttribute('aria-label', ARIA[k] || k);
+}
+const foot = mk('foot', 'div', 'foot', '<span>GENSET CONTROL TRAINER</span><button type="button" id="helpBtn">Help</button>');
+
+/* display window */
+const lcd = mk('lcd', 'div', 'lcd');
+lcd.innerHTML = '<div class="tb" id="tb"><span id="ttl"></span><span id="tst"></span></div>' +
+  Array.from({ length: 7 }, (_, i) => `<div class="row" id="r${i}"><span class="l"></span><span class="bar"><i></i></span><span class="r"></span></div>`).join('') +
+  '<div class="sk"><span id="s0"></span><span id="s1"></span><span id="s2"></span><span id="s3"></span></div>' +
+  '<div class="pop" id="pop"><span>BYPASS COOLDOWN?</span><span>OK = YES &nbsp;&nbsp; ESC = NO</span></div>';
+lcd.style.position = 'absolute';
+const rowEls = Array.from({ length: 7 }, (_, i) => {
+  const r = $('r' + i); return { r, l: r.children[0], bar: r.children[1], fill: r.children[1].firstChild, v: r.children[2] };
+});
+
+function layout() {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const L = (vw / vh < 0.85) ? LAYOUT.port : LAYOUT.land;
+  const scale = Math.min((vw - 12) / L.W, (vh - 12) / L.H);
+  panel.style.width = (L.W * scale) + 'px'; panel.style.height = (L.H * scale) + 'px';
+  document.documentElement.style.setProperty('--u', scale.toFixed(4));
+  for (const [id, r] of Object.entries(L.e)) {
+    const el = els[id]; if (!el) continue;
+    el.style.left = (r[0] * scale) + 'px'; el.style.top = (r[1] * scale) + 'px';
+    el.style.width = (r[2] * scale) + 'px'; el.style.height = (r[3] * scale) + 'px';
+  }
+}
+window.addEventListener('resize', layout);
+layout();
+
+/* ---------- menu tree (EMCP 4.3 Appendix A) ---------- */
+const NA = label => ({ label, kind: 'na' });
+const SP = (label, key) => ({ label, kind: 'sp', key });
+const SUB = (label, title, items) => ({ label, kind: 'sub', menu: { title, items } });
+const SCR = (label, scr) => ({ label, kind: 'scr', scr });
+const MAIN = { title: 'MAIN MENU', items: [
+  SUB('VIEW', 'VIEW', [SCR('EVENT LOG', 'LOG'), SCR('GENSET OVERVIEW', 'GEN'), SCR('ENGINE OVERVIEW', 'ENG'), SCR('AC OVERVIEW', 'AC'), NA('I/O STATUS'), SCR('NETWORK STATUS', 'NET')]),
+  SUB('CONTROL', 'CONTROL', [NA('VOLT/HZ CONTROL'), NA('IDLE/RATED'), NA('PROGRAM CYCLE TIMER'), NA('FUEL TRANSFER'), NA('ENGINE FUEL PRIMING')]),
+  SUB('CONFIGURE', 'CONFIGURE', [NA('SECURITY'), NA('INPUTS & OUTPUTS'),
+    SUB('ALL SETPOINTS', 'ALL SETPOINTS', [
+      SUB('CONTROL', 'CONTROL', [SUB('AUTOMATIC START/STOP', 'AUTOMATIC START/STOP', [SP('COOLDOWN DURATION', 'cooldown')]),
+        NA('GENERATOR BREAKER CONTROL'), NA('FUEL TRANSFER'), NA('LOAD SHED CONDITIONS')]),
+      SUB('ENG MONITOR/PROTECTION', 'ENG MONITOR/PROTECTION', [
+        SUB('BATTERY VOLTAGE MONITOR', 'BATTERY VOLTAGE MONITOR', [SP('LOW BATTERY VOLTAGE', 'battLow')]),
+        SUB('CRANK/START COUNTERS', 'CRANK/START COUNTERS', [SP('CRANK DURATION', 'crankTime'), SP('NUMBER OF CRANKS', 'cranks')]),
+        SUB('ENG COOLANT TEMP MONITOR', 'ENG COOLANT TEMP MONITOR', [SP('HIGH TEMP WARNING', 'coolWarn'), SP('HIGH TEMP SHUTDOWN', 'coolSd')]),
+        SUB('ENG OIL PRESSURE MONITOR', 'ENG OIL PRESSURE MONITOR', [SP('LOW PRESSURE WARNING', 'oilWarn'), SP('LOW PRESSURE SHUTDOWN', 'oilSd')]),
+        SUB('ENGINE SPEED MONITOR', 'ENGINE SPEED MONITOR', [SP('OVERSPEED', 'overspeed')]),
+        NA('ENHANCED ENGINE MONITOR'), NA('SERVICE MAINT INTERVAL')]),
+      NA('EVENTS'), NA('GEN MONITOR/PROTECTION'), NA('NETWORK'), NA('REDUCED POWER MODE'), NA('PROG KW RELAY TRIP'), NA('INPUTS & OUTPUTS')]),
+    SCR('ENGINE OPERATING HOURS', 'HOURS'),
+    SUB('RESET COUNTERS', 'RESET COUNTERS', [{ label: 'RESET CRANK/START COUNTERS', kind: 'resetcnt' }]),
+    NA('TIME/DATE')]),
+  SCR('SOFTWARE INFO', 'INFO'),
+  SUB('PREFERENCES', 'PREFERENCES', [NA('CONTRAST'), { label: 'PRESSURE', kind: 'pres' }, { label: 'TEMPERATURE', kind: 'temp' }, NA('VOLUME'), { label: 'LAMP TEST', kind: 'lamptest' }, NA('LANGUAGE')])
+] };
+
+/* ---------- UI state ---------- */
+const ui = { scr: 'AC', fromMenu: false, stack: [], listSel: 0, detail: null, na: '', ed: null, bypass: false,
+  pressed: {}, pressT: {}, titleT: 0 };
+
+function go(scr, fromMenu) { ui.scr = scr; ui.fromMenu = !!fromMenu; if (!fromMenu) ui.stack = []; if (scr === 'LOG') ui.listSel = 0; }
+function openMenu() { ui.stack = [{ m: MAIN, sel: 0 }]; ui.scr = 'MENU'; }
+const top = () => ui.stack[ui.stack.length - 1];
+
+function startEdit(key) {
+  const s = g.sp.find(x => x.key === key);
+  const nd = String(s.max).length;
+  ui.ed = { key, val: s.value, nd, cur: nd - 1 };
+  ui.scr = 'EDIT';
+}
+function editDigit(d) {
+  const e = ui.ed, place = 10 ** (e.nd - 1 - e.cur);
+  const cur = Math.floor(e.val / place) % 10, nd = (cur + d + 10) % 10;
+  e.val += (nd - cur) * place;
+}
+function menuSelect() {
+  const t = top(), it = t.m.items[t.sel];
+  switch (it.kind) {
+    case 'sub': ui.stack.push({ m: it.menu, sel: 0 }); break;
+    case 'scr': go(it.scr, true); break;
+    case 'sp': startEdit(it.key); break;
+    case 'pres': g.psi = !g.psi; save(); break;
+    case 'temp': g.fahrenheit = !g.fahrenheit; save(); break;
+    case 'resetcnt': resetCounters(g); save(); break;
+    case 'lamptest': break;
+    default: ui.na = it.label; go('NA', true);
+  }
+}
+function back() {
+  if (ui.scr === 'EDIT') { ui.scr = 'MENU'; return; }
+  if (ui.scr === 'DETAIL') { ui.scr = 'LOG'; return; }
+  if (ui.scr === 'MENU') { if (ui.stack.length > 1) ui.stack.pop(); else go('AC', false); return; }
+  if (ui.fromMenu && ui.stack.length) { ui.scr = 'MENU'; return; }
+  openMenu();
+}
+
+function onKey(k) {
+  if (ui.bypass) { if (k === 'OK') bypassCooldown(g); if (k === 'OK' || k === 'ESC') ui.bypass = false; return; }
+  switch (k) {
+    case 'RUN': keyRun(g); lessonLog('Panel: RUN'); return;
+    case 'AUTO': keyAuto(g); lessonLog('Panel: AUTO'); return;
+    case 'STOP': keyStop(g); lessonLog('Panel: STOP'); return;
+    case 'ACK': keyAck(g); lessonLog('Panel: ACK'); return;
+    case 'RESET': keyReset(g); lessonLog('Panel: RESET'); return;
+    case 'LOG': go('LOG'); return;
+    case 'AC': go('AC'); return;
+    case 'ENGINE': go('ENG'); return;
+    case 'CONTROL': go('CONTROL'); return;
+    case 'MENU': openMenu(); return;
+    case 'ESC': back(); return;
+  }
+  const s = ui.scr;
+  if (s === 'AC') { if (k === 'F1') go('ENG', ui.fromMenu); if (k === 'F4' || k === 'DOWN') go('GEN', ui.fromMenu); }
+  else if (s === 'GEN') { if (k === 'F1') go('ENG', ui.fromMenu); if (k === 'F3' || k === 'UP') go('AC', ui.fromMenu); }
+  else if (s === 'ENG') { if (k === 'F1') go('AC', ui.fromMenu); if (k === 'F4' || k === 'DOWN') go('ENG2', ui.fromMenu); }
+  else if (s === 'ENG2') { if (k === 'F1') go('AC', ui.fromMenu); if (k === 'F3' || k === 'UP') go('ENG', ui.fromMenu); }
+  else if (s === 'LOG') {
+    const ev = sortedEvents(g);
+    if (k === 'UP' && ui.listSel > 0) ui.listSel--;
+    if (k === 'DOWN' && ui.listSel < ev.length - 1) ui.listSel++;
+    if (k === 'OK' && ev.length) { ui.detail = ev[ui.listSel]; ui.scr = 'DETAIL'; }
+  } else if (s === 'MENU') {
+    const t = top(), n = t.m.items.length;
+    if (k === 'UP') t.sel = (t.sel + n - 1) % n;
+    if (k === 'DOWN') t.sel = (t.sel + 1) % n;
+    if (k === 'OK') menuSelect();
+  } else if (s === 'EDIT') {
+    const e = ui.ed;
+    if (k === 'UP') editDigit(1);
+    if (k === 'DOWN') editDigit(-1);
+    if (k === 'LEFT' && e.cur > 0) e.cur--;
+    if (k === 'RIGHT' && e.cur < e.nd - 1) e.cur++;
+    if (k === 'OK') {
+      const sp = g.sp.find(x => x.key === e.key);
+      if (e.val < sp.min || e.val > sp.max) { g.msg = `RANGE ${sp.min} TO ${sp.max}`; g.msgT = 3; }
+      else { sp.value = e.val; save(); g.msg = 'SETPOINT SAVED'; g.msgT = 2; ui.scr = 'MENU'; lessonLog(`Setpoint ${sp.name} = ${fmtSp(sp, sp.value)}`); }
     }
+  }
+}
 
-    async function loadInitialState() {
-      try {
-        const res = await fetch(SCRIPT_URL + '?action=getState');
-        const data = await res.json();
-        updateOrb(data);
-      } catch (e) {
-        statusEl.textContent = 'Ready (offline sync skipped)';
-      }
+/* key input: pointer, with hold detection */
+function press(k) { if (ui.pressed[k]) return; ui.pressed[k] = true; ui.pressT[k] = performance.now(); els[k] && els[k].classList.add('down'); beepInit(); onKey(k); render(); }
+function release(k) { ui.pressed[k] = false; els[k] && els[k].classList.remove('down'); }
+panel.addEventListener('pointerdown', e => {
+  const b = e.target.closest('.key'); if (!b) return;
+  e.preventDefault(); b.setPointerCapture && b.setPointerCapture(e.pointerId); press(b.dataset.k);
+});
+['pointerup', 'pointercancel', 'lostpointercapture'].forEach(t => panel.addEventListener(t, e => {
+  const b = e.target.closest && e.target.closest('.key'); if (b) release(b.dataset.k);
+}));
+panel.addEventListener('contextmenu', e => e.preventDefault());
+const KB = { ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT', Enter: 'OK', Escape: 'ESC', '1': 'F1', '2': 'F2', '3': 'F3', '4': 'F4' };
+window.addEventListener('keydown', e => {
+  if ($('drawerSheet').classList.contains('show') || $('helpSheet').classList.contains('show')) {
+    if (e.key === 'Escape') { closeSheets(); }
+    return;
+  }
+  const k = KB[e.key]; if (!k) return;
+  e.preventDefault(); if (!e.repeat) press(k);
+});
+window.addEventListener('keyup', e => { const k = KB[e.key]; if (k) release(k); });
+
+/* title long-press (3 s) opens the instructor panel */
+const tb = $('tb');
+tb.addEventListener('pointerdown', e => { ui.titleT = performance.now(); e.preventDefault(); });
+['pointerup', 'pointerleave', 'pointercancel'].forEach(t => tb.addEventListener(t, () => { ui.titleT = 0; }));
+
+/* ---------- formatting ---------- */
+const STAR = '****';
+const fmtTemp = (c, ok) => !ok ? STAR : g.fahrenheit ? Math.round(c * 9 / 5 + 32) + ' F' : Math.round(c) + ' C';
+const fmtPres = (k, ok) => !ok ? STAR : g.psi ? Math.round(k * 0.145038) + ' psi' : Math.round(k) + ' kPa';
+const fmtSp = (s, v) => (s.dec ? (v / 10).toFixed(1) : String(v)) + (s.unit ? ' ' + s.unit : '');
+const val = (ok, s) => ok ? s : STAR;
+
+/* ---------- rendering (change-only writes) ---------- */
+function setText(el, t) { if (el.textContent !== t) el.textContent = t; }
+function row(i, l, r, bar) {
+  const R = rowEls[i]; setText(R.l, l || ''); setText(R.v, r || '');
+  const hasBar = bar != null; R.r.classList.toggle('hasbar', hasBar);
+  if (hasBar) R.fill.style.width = Math.max(0, Math.min(100, bar)) + '%';
+}
+function rows(list) { for (let i = 0; i < 7; i++) { const x = list[i] || []; row(i, x[0], x[1], x[2]); } }
+function soft(a, b, c, d) { [a, b, c, d].forEach((t, i) => setText($('s' + i), t || '')); }
+function title(t) { setText($('ttl'), t); }
+
+function draw() {
+  const v = g.v, ok = g.dataOk;
+  let hl = -1;
+  switch (ui.scr) {
+    case 'AC':
+      title('AC OVERVIEW');
+      rows([['VOLTS', val(ok, v.vll + ' V'), v.vll / 528 * 100], ['AMPS', val(ok, v.amps + ' A'), v.amps / 312 * 100],
+            ['FREQ', val(ok, v.hz.toFixed(1) + ' Hz'), v.hz / 66 * 100], ['POWER', val(ok, v.kw + ' kW'), v.kw / 220 * 100],
+            ['PF', ok ? (v.kw > 0 ? v.pf.toFixed(2) + ' LAG' : '----') : STAR]]);
+      soft('ENGINE', '', '', 'PG DN'); break;
+    case 'GEN':
+      title('GENERATOR OVERVIEW');
+      rows([['AVG L-L VOLTAGE', val(ok, v.vll + ' V')], ['AVG L-N VOLTAGE', val(ok, v.vln + ' V')], ['AVG CURRENT', val(ok, v.amps + ' A')],
+            ['FREQUENCY', val(ok, v.hz.toFixed(1) + ' Hz')], ['TOTAL REAL POWER', val(ok, v.kw + ' kW')],
+            ['TOTAL APPARENT POWER', val(ok, v.kva + ' kVA')], ['POWER FACTOR', val(ok, v.pf.toFixed(2))]]);
+      soft('ENGINE', '', 'PG UP', ''); break;
+    case 'ENG':
+      title('ENGINE OVERVIEW');
+      rows([['ENGINE STATE', STATE_NAMES[g.state]], ['COOLANT TEMP', fmtTemp(v.coolant, ok && !v.coolantErr)],
+            ['OIL PRESSURE', fmtPres(v.oil, ok && !v.oilErr)], ['ENGINE SPEED', val(ok, v.rpm + ' rpm')],
+            ['BATTERY VOLTAGE', val(ok, v.battery.toFixed(1) + ' V')], ['ENGINE HOURS', val(ok, v.hours.toFixed(1) + ' h')]]);
+      soft('AC', '', '', 'PG DN'); break;
+    case 'ENG2':
+      title('ENGINE COUNTERS');
+      rows([['TOTAL CRANKS', String(g.cranks)], ['TOTAL STARTS', String(g.starts)], ['ENGINE HOURS', val(ok, v.hours.toFixed(1) + ' h')]]);
+      soft('AC', '', 'PG UP', ''); break;
+    case 'CONTROL': {
+      title('CONTROL');
+      const cd = g.state === CS.COOLDOWN, s = Math.max(0, Math.ceil(g.cooldownLeft));
+      const r = [['CONTROL MODE', MODE_NAMES[g.mode]], ['ENGINE STATE', STATE_NAMES[g.state]],
+        [cd ? 'COOLDOWN LEFT' : 'COOLDOWN TIME', cd ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : spVal(g, 'cooldown') + ':00'],
+        ['REMOTE START', g.remoteStart ? 'ACTIVE' : 'INACTIVE'], ['GENSET LOAD', g.loadPct + ' %']];
+      if (g.state === CS.STARTING || g.state === CS.CRANK_REST) r.push(['CRANK ATTEMPT', `${g.crankAttempt} OF ${spVal(g, 'cranks')}`]);
+      rows(r); soft(); break;
     }
-
-    async function sendCommand(transcript) {
-      statusEl.textContent = `Heard: "${transcript}" — sending...`;
-      try {
-        const res = await fetch(SCRIPT_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain' },
-          body: JSON.stringify({ transcript })
-        });
-        const data = await res.json();
-        updateOrb(data);
-      } catch (err) {
-        statusEl.textContent = 'Network error: ' + err.message;
-      }
+    case 'LOG': {
+      const ev = sortedEvents(g);
+      title(`EVENT LOG (${ev.length})`);
+      if (!ev.length) { rows([['NO EVENTS']]); soft(); break; }
+      ui.listSel = Math.min(ui.listSel, ev.length - 1);
+      const t0 = ui.listSel < 7 ? 0 : ui.listSel - 6;
+      rows(Array.from({ length: 7 }, (_, i) => { const e = ev[t0 + i]; return e ? [(e.type === EVT.SHUTDOWN ? 'S ' : 'W ') + e.name, ['PRES', 'ACTV', 'INAC'][e.status]] : []; }));
+      hl = ui.listSel - t0; soft(); break;
     }
-
-    function startListening() {
-      if (!SpeechRecognition) {
-        statusEl.textContent = 'Voice API not supported in this browser—use the text box.';
-        return;
-      }
-
-      recognition = new SpeechRecognition();
-      recognition.lang = 'en-US';
-      recognition.interimResults = false;
-      recognition.maxAlternatives = 1;
-
-      recognition.onstart = () => {
-        isListening = true;
-        micBtn.classList.add('recording');
-        micBtn.innerHTML = 'LISTENING...';
-        statusEl.textContent = 'Speak now...';
-      };
-
-      recognition.onresult = (event) => {
-        const transcript = event.results[0][0].transcript;
-        sendCommand(transcript);
-      };
-
-      recognition.onerror = (event) => {
-        statusEl.textContent = 'Mic error: ' + event.error;
-      };
-
-      recognition.onend = () => {
-        isListening = false;
-        micBtn.classList.remove('recording');
-        micBtn.innerHTML = 'TAP TO<br>SPEAK';
-      };
-
-      recognition.start();
+    case 'DETAIL': {
+      const e = ui.detail; title('EVENT DETAIL');
+      if (!e || !e.name) { ui.scr = 'LOG'; return draw(); }
+      rows([[e.name], ['TYPE', e.type === EVT.SHUTDOWN ? 'SHUTDOWN' : 'WARNING'], ['STATUS', STATUS_NAMES[e.status]],
+            e.code ? ['SOURCE', 'GENSET CONTROL'] : ['ECU CODE', `SPN ${e.spn} FMI ${e.fmi}`],
+            ['OCCURRENCES', String(e.count)], ['FIRST (ENG HRS)', e.firstH.toFixed(1) + ' h'], ['LAST (ENG HRS)', e.lastH.toFixed(1) + ' h']]);
+      soft(); break;
     }
-
-    micBtn.addEventListener('click', () => {
-      if (isListening && recognition) {
-        recognition.stop();
-      } else {
-        startListening();
-      }
-    });
-
-    function handleTextSubmit() {
-      const text = textInput.value.trim();
-      if (!text) return;
-      textInput.value = '';
-      sendCommand(text);
+    case 'MENU': {
+      const t = top(); title(t.m.title);
+      const t0 = t.sel < 7 ? 0 : t.sel - 6;
+      rows(Array.from({ length: 7 }, (_, i) => {
+        const it = t.m.items[t0 + i]; if (!it) return [];
+        const r = it.kind === 'sp' ? fmtSp(g.sp.find(x => x.key === it.key), spVal(g, it.key)) : it.kind === 'pres' ? (g.psi ? 'psi' : 'kPa') :
+                  it.kind === 'temp' ? (g.fahrenheit ? 'F' : 'C') : it.kind === 'sub' ? '▶' : it.kind === 'lamptest' ? 'HOLD OK' : '';
+        return [it.label, r];
+      }));
+      hl = t.sel - t0; soft(); break;
     }
+    case 'EDIT': {
+      const e = ui.ed, sp = g.sp.find(x => x.key === e.key);
+      title('EDIT SETPOINT');
+      rows([[sp.name], ['PRESENT VALUE', fmtSp(sp, sp.value)], [], ['NEW', ''], [`RANGE ${sp.min} - ${sp.max}`, sp.dec ? '(x0.1)' : ''],
+            ['◀▶ DIGIT   ▲▼ VALUE'], ['OK SAVE   ESC CANCEL']]);
+      const digits = String(e.val).padStart(e.nd, '0').split('');
+      const html = digits.map((d, i) => `<span class="dig${i === e.cur ? ' cur' : ''}">${d}</span>`).join('') + (sp.unit ? ' ' + sp.unit : '');
+      if (rowEls[3].v.innerHTML !== html) rowEls[3].v.innerHTML = html;
+      soft(); break;
+    }
+    case 'NET': {
+      title('NETWORK STATUS');
+      const ecmOk = ok, passive = sim.canRec > 127;
+      const fps = ecmOk ? 44 + Math.round(Math.random() * 3) : 0;
+      rows([['PRIMARY DATALINK (J1939)', ''], ['  CAN STATE', passive ? 'ERROR PASSIVE' : 'OK'], ['  ECM FRAMES / s', String(fps)],
+            ['  RX ERROR COUNT', String(sim.canRec)], ['ENGINE ECM', ecmOk ? 'COMMUNICATING' : 'NO DATA'], ['RS-485 SCADA DATA LINK', ''], ['  MODBUS', 'NOT FITTED']]);
+      soft(); break;
+    }
+    case 'INFO':
+      title('SOFTWARE INFO');
+      rows([['GENSET CONTROL TRAINER'], ['VERSION', 'WEB 1.0'], [], ['Operation modelled on'], ['EMCP 4.3/4.4 guide'], ['Training use only']]);
+      soft(); break;
+    case 'HOURS':
+      title('ENGINE OPERATING HOURS');
+      rows([['ENGINE HOURS', val(ok, v.hours.toFixed(1) + ' h')]]); soft(); break;
+    case 'NA':
+      title('NOT AVAILABLE'); rows([[ui.na], ['Not available in trainer']]); soft(); break;
+  }
+  if (g.msgT > 0) { row(6, g.msg, ''); hl = 6; setText($('tst'), ''); }
+  else {
+    const s = Math.max(0, Math.ceil(g.cooldownLeft));
+    setText($('tst'), g.state === CS.COOLDOWN ? `COOLDOWN ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : STATE_NAMES[g.state]);
+  }
+  rowEls.forEach((R, i) => R.r.classList.toggle('hl', i === hl));
+}
 
-    sendBtn.addEventListener('click', handleTextSubmit);
-    textInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') handleTextSubmit();
-    });
+function render() {
+  const phase = Math.floor(performance.now() / 400) % 2 === 1;
+  const lit = l => l === LAMP.SOLID || (l === LAMP.FLASH && phase);
+  els.lampA.classList.toggle('on', lit(g.amber));
+  els.lampR.classList.toggle('on', lit(g.red));
+  els.RUN.classList.toggle('mode-on', g.mode === MODE.RUN);
+  els.AUTO.classList.toggle('mode-on', g.mode === MODE.AUTO);
+  els.STOP.classList.toggle('mode-on', g.mode === MODE.STOP);
+  if (g.v) draw();
+  $('pop').classList.toggle('show', ui.bypass);
+  lcd.classList.toggle('test', g.lampTest);
+}
 
-    requestAnimationFrame(animateOrb);
-    loadInitialState();
-  </script>
+/* ---------- horn (optional beep) ---------- */
+let actx = null, hornOsc = null;
+function beepInit() { if (!actx && sim.horn) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { actx = null; } } }
+function horn(on) {
+  if (!actx) return;
+  if (on && !hornOsc) {
+    hornOsc = actx.createOscillator(); const gain = actx.createGain();
+    hornOsc.frequency.value = 880; gain.gain.value = 0.04; hornOsc.connect(gain).connect(actx.destination); hornOsc.start();
+  } else if (!on && hornOsc) { hornOsc.stop(); hornOsc = null; }
+}
+
+/* ---------- simulation loop ---------- */
+const DT = 0.1;
+let lastEvents = '';
+let v = engineStep(eng, DT, 0, 0, false);
+let tickN = 0;
+function tick() {
+  const now = performance.now();
+  // hold STOP 5 s in cooldown -> bypass prompt; hold OK on LAMP TEST -> lamp test
+  if (ui.pressed.STOP && g.state === CS.COOLDOWN && now - ui.pressT.STOP > 5000) ui.bypass = true;
+  if (ui.bypass && g.state !== CS.COOLDOWN) ui.bypass = false;
+  g.lampTest = ui.scr === 'MENU' && !!ui.pressed.OK && top().m.items[top().sel].kind === 'lamptest';
+  if (ui.titleT && now - ui.titleT > 3000) { ui.titleT = 0; openDrawer(); }
+
+  // armed (delayed / student-link) fault
+  if (eng.state === ENG.RUNNING) sim.runTime += DT;
+  if (sim.armed && sim.runTime >= sim.armed.after) {
+    sim.faults |= sim.armed.mask; lessonLog(`Armed fault now active: ${faultNames(sim.armed.mask)}`);
+    sim.armed = null; refreshDrawer();
+  }
+  // CAN error counter for the network page (termination fault)
+  sim.canRec = has(sim.faults, FAULT.CAN_TERM) ? Math.min(255, sim.canRec + Math.floor(Math.random() * 9)) : Math.max(0, sim.canRec - 1);
+
+  const dtcs = ecuDtcs(sim.faults, v, DT);
+  gcTick(g, DT, v, true, dtcs, sim.load);
+  v = engineStep(eng, DT, sim.faults, g.loadPct, g.runRequest);
+
+  // log new events for the instructor
+  const sig = g.events.map(e => e.seq + ':' + e.status).join(',');
+  if (sig !== lastEvents) {
+    for (const e of g.events) if (e.seq && e.status === EVS.PRESENT && !lastEvents.includes(e.seq + ':0')) lessonLog(`Event: ${e.name}${e.code ? '' : ` (SPN ${e.spn} FMI ${e.fmi})`}`);
+    lastEvents = sig;
+  }
+  horn(sim.horn && g.horn);
+  if (++tickN % 300 === 0) save();
+  render();
+}
+setInterval(tick, DT * 1000);
+window.addEventListener('pagehide', save);
+
+/* ======================================================================
+   Instructor panel
+   ====================================================================== */
+const FAULT_INFO = [
+  { bit: FAULT.COOLANT_OPEN, t: 'Coolant sensor open circuit', d: 'Display shows ****; ECU reports the sensor fault.', c: 'SPN 110 FMI 3' },
+  { bit: FAULT.COOLANT_SHORT, t: 'Coolant sensor shorted to ground', d: 'Display shows ****; ECU reports the sensor fault.', c: 'SPN 110 FMI 4' },
+  { bit: FAULT.OIL_ERRATIC, t: 'Oil pressure sender intermittent', d: 'Reading jumps; ECU reports erratic data.', c: 'SPN 100 FMI 2' },
+  { bit: FAULT.OVERHEAT, t: 'Engine genuinely overheating', d: 'Coolant climbs to 118 °C: warning at 102, shutdown at 107.', c: 'SPN 110 FMI 0 + panel shutdown' },
+  { bit: FAULT.LOW_OIL, t: 'Genuinely low oil pressure', d: 'About a third of normal: low oil shutdown.', c: 'SPN 100 FMI 1 + panel shutdown' },
+  { bit: FAULT.CHARGING, t: 'Alternator not charging', d: 'Battery falls from 13.9 V to 11.6 V over a couple of minutes.', c: 'SPN 168 FMI 1' },
+  { bit: FAULT.NO_START, t: 'Engine won’t start (no fuel)', d: 'Cranks but never fires: fail to start after the set crank attempts.', c: 'FAIL TO START' },
+  { bit: FAULT.ECU_OFFLINE, t: 'Engine ECU offline', d: 'No engine data: values show ****, data link warning.', c: 'ECM DATA LINK FAIL' },
+  { bit: FAULT.CAN_TERM, t: 'CAN termination removed', d: 'Data drops out at random; CAN error count climbs.', c: 'Intermittent comms' }
+];
+const PRESETS = [['Bad coolant sensor', [FAULT.COOLANT_OPEN]], ['Real overheat', [FAULT.OVERHEAT]], ['Low oil pressure', [FAULT.LOW_OIL]],
+  ['Fail to start', [FAULT.NO_START]], ['Charging fault', [FAULT.CHARGING]], ['Comms fault', [FAULT.CAN_TERM]]];
+const faultNames = m => FAULT_INFO.filter(f => has(m, f.bit)).map(f => f.t).join(', ') || 'none';
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+$('faultList').innerHTML = FAULT_INFO.map(f => `<div class="f"><div class="t">${esc(f.t)}</div><button class="sw" role="switch" aria-checked="false" data-bit="${f.bit}" aria-label="${esc(f.t)}"></button><div class="d">${esc(f.d)}</div><div class="c">${esc(f.c)}</div></div>`).join('');
+$('presets').innerHTML = PRESETS.map((p, i) => `<button class="btn" data-p="${i}">${esc(p[0])}</button>`).join('');
+const opts = FAULT_INFO.map(f => `<option value="${f.bit}">${esc(f.t)}</option>`).join('');
+$('delayFault').innerHTML = opts; $('linkFault').innerHTML = opts;
+
+let unlocked = true, lockHash = 0, logLines = [];
+function lessonLog(t) {
+  const ts = new Date().toLocaleTimeString();
+  logLines.push(`${ts}  ${t}`); if (logLines.length > 400) logLines.shift();
+  if ($('drawerSheet').classList.contains('show')) $('lessonLog').textContent = logLines.slice().reverse().join('\n');
+}
+function dmsg(t) { $('dmsg').textContent = t || ''; }
+
+function refreshDrawer() {
+  $('lockBox').hidden = unlocked; $('instr').hidden = !unlocked;
+  document.querySelectorAll('#faultList .sw').forEach(s => s.setAttribute('aria-checked', has(sim.faults, +s.dataset.bit) ? 'true' : 'false'));
+  $('swRemote').setAttribute('aria-checked', g.remoteStart ? 'true' : 'false');
+  $('swHorn').setAttribute('aria-checked', sim.horn ? 'true' : 'false');
+  $('load').value = sim.load; $('loadOut').textContent = sim.load + '%';
+  $('armState').textContent = sim.armed ? `Armed: ${faultNames(sim.armed.mask)} after ${sim.armed.after} s of running (engine has run ${Math.floor(sim.runTime)} s).` : 'Nothing armed.';
+  $('pinState').textContent = store.pin ? 'PIN set' : 'No PIN set';
+  $('lessonLog').textContent = logLines.length ? logLines.slice().reverse().join('\n') : 'No events yet.';
+}
+function openDrawer() {
+  if (lockHash && unlocked === true && !store.pinOk) unlocked = false;
+  refreshDrawer(); $('drawerSheet').classList.add('show');
+  (unlocked ? $('closeDrawer') : $('unlockPin')).focus();
+}
+function closeSheets() { $('drawerSheet').classList.remove('show'); $('helpSheet').classList.remove('show'); }
+$('closeDrawer').addEventListener('click', closeSheets);
+$('drawerSheet').addEventListener('click', e => { if (e.target === $('drawerSheet')) closeSheets(); });
+$('helpBtn').addEventListener('click', () => { $('helpSheet').classList.add('show'); $('closeHelp').focus(); });
+$('closeHelp').addEventListener('click', closeSheets);
+$('helpSheet').addEventListener('click', e => { if (e.target === $('helpSheet')) closeSheets(); });
+
+/* PIN: a short hash, so a student link can carry the lock without the PIN itself */
+function pinHash(p) { let h = 0x811c9dc5; for (const ch of String(p)) { h ^= ch.charCodeAt(0); h = Math.imul(h, 0x01000193) >>> 0; } return (h & 0xffff) || 1; }
+$('unlockBtn').addEventListener('click', () => {
+  if (pinHash($('unlockPin').value) === lockHash) { unlocked = true; $('lockMsg').textContent = ''; $('unlockPin').value = ''; refreshDrawer(); lessonLog('Instructor panel unlocked'); }
+  else $('lockMsg').textContent = 'Wrong PIN.';
+});
+$('unlockPin').addEventListener('keydown', e => { if (e.key === 'Enter') $('unlockBtn').click(); });
+$('savePin').addEventListener('click', () => {
+  const p = $('setPin').value.trim();
+  if (p.length < 3) { dmsg('Use at least 3 digits.'); return; }
+  store.pin = pinHash(p); save(); $('setPin').value = ''; dmsg('PIN saved in this browser.'); refreshDrawer();
+});
+
+$('faultList').addEventListener('click', e => {
+  const s = e.target.closest('.sw'); if (!s) return;
+  const bit = +s.dataset.bit, on = !has(sim.faults, bit);
+  sim.faults = on ? (sim.faults | (1 << bit)) : (sim.faults & ~(1 << bit));
+  lessonLog(`${on ? 'ON ' : 'OFF'} ${FAULT_INFO.find(f => f.bit === bit).t}`); refreshDrawer();
+});
+$('presets').addEventListener('click', e => {
+  const b = e.target.closest('[data-p]'); if (!b) return;
+  const p = PRESETS[+b.dataset.p]; sim.faults = p[1].reduce((m, bit) => m | (1 << bit), 0);
+  lessonLog(`Scenario: ${p[0]}`); refreshDrawer();
+});
+$('clearAll').addEventListener('click', () => { sim.faults = 0; sim.armed = null; lessonLog('All faults cleared'); refreshDrawer(); });
+$('clearLog').addEventListener('click', () => { g.events = []; lastEvents = ''; lessonLog('Event log cleared'); });
+$('defaults').addEventListener('click', () => { g.sp.forEach(s => { s.value = s.def; }); save(); lessonLog('Setpoints restored to defaults'); dmsg('Setpoints restored.'); });
+$('load').addEventListener('input', e => { sim.load = +e.target.value; $('loadOut').textContent = sim.load + '%'; });
+$('load').addEventListener('change', () => lessonLog(`Load set to ${sim.load}%`));
+$('swRemote').addEventListener('click', () => { g.remoteStart = !g.remoteStart; lessonLog(`Remote start ${g.remoteStart ? 'ON' : 'OFF'}`); refreshDrawer(); });
+$('swHorn').addEventListener('click', () => { sim.horn = !sim.horn; store.horn = sim.horn; save(); beepInit(); if (!sim.horn) horn(false); refreshDrawer(); });
+$('armBtn').addEventListener('click', () => {
+  const bit = +$('delayFault').value, secs = Math.max(0, Math.min(3600, +$('delaySecs').value || 0));
+  sim.armed = { mask: 1 << bit, after: sim.runTime + secs };
+  lessonLog(`Armed: ${faultNames(1 << bit)} in ${secs} s of running`); refreshDrawer();
+});
+$('copyLog').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(logLines.join('\n')); dmsg('Log copied.'); } catch (e) { dmsg('Copy not allowed here: select the log text instead.'); }
+});
+
+/* ---------- student links: #s=<code>  (fault mask, delay, optional PIN lock) ---------- */
+const KEYB = [0x5a, 0x3c, 0x96, 0xa5, 0xf0, 0x0f];
+function b64u(bytes) { return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+function unb64u(s) { const b = atob(s.replace(/-/g, '+').replace(/_/g, '/')); return Array.from(b, c => c.charCodeAt(0)); }
+function encodeScenario(mask, secs, lock) {
+  const raw = [mask & 0xff, (mask >> 8) & 0xff, secs & 0xff, (secs >> 8) & 0xff, lock & 0xff, (lock >> 8) & 0xff];
+  const x = raw.map((b, i) => b ^ KEYB[i]);
+  x.push(raw.reduce((a, b) => (a + b) & 0xff, 0x2b));
+  return b64u(x);
+}
+function decodeScenario(code) {
+  try {
+    const x = unb64u(code); if (x.length !== 7) return null;
+    const raw = x.slice(0, 6).map((b, i) => b ^ KEYB[i]);
+    if (raw.reduce((a, b) => (a + b) & 0xff, 0x2b) !== x[6]) return null;
+    return { mask: raw[0] | (raw[1] << 8), secs: raw[2] | (raw[3] << 8), lock: raw[4] | (raw[5] << 8) };
+  } catch (e) { return null; }
+}
+$('makeLink').addEventListener('click', () => {
+  if ($('linkLock').checked && !store.pin) { dmsg('Set a PIN first (Settings), or untick the lock.'); return; }
+  const bit = +$('linkFault').value, secs = Math.max(0, Math.min(3600, +$('linkSecs').value || 0));
+  const code = encodeScenario(1 << bit, secs, $('linkLock').checked ? store.pin : 0);
+  $('linkOut').value = location.origin + location.pathname + '#s=' + code;
+  lessonLog(`Student link: ${faultNames(1 << bit)} after ${secs} s`); dmsg('Link ready. Copy it and share with students.');
+});
+$('copyLink').addEventListener('click', async () => {
+  if (!$('linkOut').value) { dmsg('Create a link first.'); return; }
+  try { await navigator.clipboard.writeText($('linkOut').value); dmsg('Link copied.'); }
+  catch (e) { $('linkOut').select(); dmsg('Copy not allowed here: the link is selected, copy it manually.'); }
+});
+
+/* load a scenario from the link (kept for this tab only, then removed from the address bar) */
+(function loadScenario() {
+  let code = null;
+  const m = location.hash.match(/^#s=([A-Za-z0-9_-]+)$/);
+  if (m) { code = m[1]; try { sessionStorage.setItem('gensetScenario', code); } catch (e) {} history.replaceState(null, '', location.pathname + location.search); }
+  else { try { code = sessionStorage.getItem('gensetScenario'); } catch (e) {} }
+  if (!code) return;
+  const sc = decodeScenario(code); if (!sc) return;
+  sim.armed = { mask: sc.mask, after: sc.secs };
+  if (sc.lock) { lockHash = sc.lock; unlocked = false; }
+})();
+
+/* lock the drawer when this browser has a PIN set */
+if (store.pin && !lockHash) { lockHash = store.pin; unlocked = false; }
+
+render();
+}
+</script>
 </body>
 </html>
