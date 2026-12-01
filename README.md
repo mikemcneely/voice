@@ -19,6 +19,7 @@ You can also open `index.html` straight from your computer by double-clicking it
 - **ACK** acknowledges alarms. **RESET** clears latched shutdowns once their cause has gone. **LOG** opens the event log.
 - **MENU** opens the menu tree (View, Control, Configure, Software Info, Preferences). Setpoints are under Configure > All Setpoints.
 - Keyboard: arrow keys, Enter = OK, Esc = ESC, 1–4 = F1–F4.
+- **Sound:** starter, engine, turbo and alarm horn sounds start with the first key press (browsers block sound until you tap something). The **Sound** button mutes them. Engine pitch follows engine speed, and load makes it work harder.
 - The **Help** link on the panel lists all of this.
 
 ## Instructor panel
@@ -29,7 +30,7 @@ You can also open `index.html` straight from your computer by double-clicking it
 - set the electrical load and the remote start signal
 - arm a **delayed fault** that appears after the engine has run for a set time
 - create a **student link**, which opens the trainer with a hidden fault already armed
-- set a PIN, turn on the horn sound, clear the event log, restore default setpoints
+- set a PIN, switch the engine sound, alarm horn and key clicks on or off, clear the event log, restore default setpoints
 - read and copy the lesson log (every key press, fault and event, timestamped)
 
 ### Student links
@@ -44,6 +45,6 @@ Setpoints, units, crank/start counters, engine hours, PIN and horn setting are s
 
 ## Notes
 
-Menu structure and key behaviour are modelled on the EMCP 4.3/4.4 Application and Installation Guide. This is a training simulator, not affiliated with or endorsed by Caterpillar. Setpoint defaults are training values, not factory values.
+Built for training Pantropic Power employees and MDCPS postsecondary students. Menu structure and key behaviour are modelled on the EMCP 4.3/4.4 Application and Installation Guide. Setpoint defaults are training values, not factory values.
 
 The engine model, fault codes (SPN/FMI) and controller logic are the same as the ESP32 firmware, so a lesson on the web version carries over to the hardware boards.
