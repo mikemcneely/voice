@@ -118,6 +118,8 @@ input[type=range]{width:100%;height:44px;accent-color:#5fd3f3}
       <label for="load">Electrical load <b id="loadOut">0%</b></label>
       <input type="range" id="load" min="0" max="100" value="0">
       <div class="f"><div class="t">Remote start signal</div><button class="sw" role="switch" aria-checked="false" id="swRemote" aria-label="Remote start signal"></button><div class="d">Starts the engine when the panel is in AUTO. Removing it stops the engine after cooldown.</div></div>
+      <label for="tank">Day tank level <b id="tankOut">70%</b></label>
+      <input type="range" id="tank" min="0" max="100" value="70">
       <h3>Faults</h3>
       <div id="faultList"></div>
       <div class="rowf" id="presets" style="margin-top:8px"></div>
@@ -179,6 +181,7 @@ input[type=range]{width:100%;height:44px;accent-color:#5fd3f3}
       <tr><td>LOG</td><td>Event log. Arrows select, OK shows detail, ESC returns.</td></tr>
       <tr><td>AC / ENGINE</td><td>Overview pages. PG DN / PG UP (or the arrows) for page 2.</td></tr>
       <tr><td>MENU</td><td>Main menu: View, Control, Configure, Software Info, Preferences.</td></tr>
+      <tr><td>Control menu</td><td>MENU &gt; CONTROL: Volt/Hz (▲▼ volts, ◀▶ Hz), Idle/Rated, Program Cycle Timer (exercise run in AUTO), Fuel Transfer (▲ start, ▼ stop, OK auto), Engine Fuel Priming (engine stopped, panel in STOP).</td></tr>
       <tr><td>Setpoints</td><td>Configure &gt; All Setpoints. Left/right picks a digit, up/down changes it, OK saves.</td></tr>
       <tr><td>Service interval</td><td>Configure &gt; Reset Counters &gt; Service Maintenance Interval shows hours and days left. OK resets it after a confirmation. The intervals are under All Setpoints &gt; Eng Monitor/Protection.</td></tr>
       <tr><td>Security</td><td>Configure &gt; Security: levels 0-3. Level 1/2 passwords are optional (single 0 = off). Level 3 is a phone-in code: the instructor gives the response. A padlock with a number means that level is needed.</td></tr>
@@ -203,7 +206,7 @@ input[type=range]{width:100%;height:44px;accent-color:#5fd3f3}
 const ENG = { STOPPED: 0, STARTING: 1, RUNNING: 2, STOPPING: 3 };
 const FAULT = {
   COOLANT_OPEN: 0, COOLANT_SHORT: 1, OIL_ERRATIC: 2, OVERHEAT: 3, LOW_OIL: 4,
-  CHARGING: 5, ECU_OFFLINE: 6, CAN_TERM: 7, NO_START: 12
+  CHARGING: 5, ECU_OFFLINE: 6, CAN_TERM: 7, FUEL_PUMP: 8, NO_START: 12
 };
 const has = (m, bit) => ((m >>> bit) & 1) === 1;
 
@@ -233,7 +236,7 @@ function engineStep(e, dt, faults, loadPct, runReq, rnd) {
       if (!runReq) { e.state = ENG.STOPPING; break; }
       load = loadPct / 100;
       if (e.rpm > 1500) e.rpm -= (load - e.lastLoad) * 200;       // load step -> speed dip
-      e.rpm += (RATED_RPM - e.rpm) * (dt / 0.7);
+      e.rpm += ((e.target || RATED_RPM) - e.rpm) * (dt / 0.7);    // target: rated (set by desired Hz) or low idle
       break;
     default: // STOPPING
       e.rpm += (0 - e.rpm) * (dt / 1.2);
@@ -245,7 +248,7 @@ function engineStep(e, dt, faults, loadPct, runReq, rnd) {
   const running = e.state === ENG.RUNNING;
 
   if (running) {
-    let t = 85 + 8 * load;
+    let t = (e.target && e.target < 1000) ? 75 : 85 + 8 * load;
     if (has(faults, FAULT.OVERHEAT)) t = 118;
     e.coolant += (t - e.coolant) * (dt / 90);
   } else {
@@ -276,7 +279,8 @@ function engineStep(e, dt, faults, loadPct, runReq, rnd) {
   v.oilErr = has(faults, FAULT.OIL_ERRATIC);
 
   if (e.rpm > 1200) {
-    const vll = Math.min(RATED_V * (e.rpm / RATED_RPM), RATED_V * 1.05);
+    const hzNom = (e.target && e.target > 1200) ? e.target / 30 : 60, vNom = e.vSet || RATED_V;
+    const vll = vNom * Math.min(1.02, (e.rpm / 30) / hzNom);    // AVR holds the desired voltage, V/Hz roll-off below
     v.vll = Math.round(vll + (rnd() - 0.5) * 2);
     v.vln = Math.round(vll / Math.sqrt(3));
     v.hz = e.rpm / 30;
@@ -326,6 +330,8 @@ const EV_DEFS = {
   FAIL_TO_START:  { name: 'FAIL TO START (OVERCRANK)',   type: EVT.SHUTDOWN, delay: 0 },
   LOW_BATT_WARN:  { name: 'LOW BATTERY VOLTAGE WARNING', type: EVT.WARNING,  delay: 10 },
   ECM_LINK:       { name: 'ENGINE ECM DATA LINK FAIL',   type: EVT.WARNING,  delay: 3 },
+  LOW_FUEL_WARN:  { name: 'LOW FUEL LEVEL WARNING',      type: EVT.WARNING,  delay: 2 },
+  LOW_FUEL_SD:    { name: 'LOW FUEL LEVEL SHUTDOWN',     type: EVT.SHUTDOWN, delay: 2 },
   // EMCP: no lamp by default; cannot be reset while PRESENT - reset the service timer instead
   SMI_WARN:       { name: 'SERVICE MAINT INTERVAL WARNING', type: EVT.WARNING, delay: 0, noLamp: true }
 };
@@ -341,8 +347,21 @@ const SP_DEFAULTS = [
   { key: 'overspeed', name: 'OVERSPEED',                unit: 'rpm', value: 2070, min: 1000, max: 2500, dec: 0 },
   { key: 'battLow',   name: 'LOW BATTERY VOLTAGE',      unit: 'V',   value: 120,  min: 80,   max: 150,  dec: 1 },
   { key: 'smiHours',  name: 'MAINT LVL 1 INTERVAL HRS', unit: 'h',   value: 500,  min: 0,    max: 9999, dec: 0 },
-  { key: 'smiDays',   name: 'MAINT LVL 1 INTERVAL DAYS', unit: 'd',  value: 180,  min: 0,    max: 9999, dec: 0 }
+  { key: 'smiDays',   name: 'MAINT LVL 1 INTERVAL DAYS', unit: 'd',  value: 180,  min: 0,    max: 9999, dec: 0 },
+  /* added later: keep appending so saved setpoints (stored by position) still line up */
+  { key: 'oilWarnIdle', name: 'LOW IDLE OIL PRES WARN',   unit: 'kPa', value: 100,  min: 0,    max: 700,  dec: 0 },
+  { key: 'oilSdIdle', name: 'LOW IDLE OIL PRES SHUTDN',   unit: 'kPa', value: 70,   min: 0,    max: 700,  dec: 0 },
+  { key: 'fuelOn',    name: 'FUEL PUMP ON LEVEL',       unit: '%',   value: 25,   min: 0,    max: 100,  dec: 0 },
+  { key: 'fuelOff',   name: 'FUEL PUMP OFF LEVEL',      unit: '%',   value: 85,   min: 0,    max: 100,  dec: 0 },
+  { key: 'fuelWarn',  name: 'LOW FUEL LEVEL WARNING',   unit: '%',   value: 15,   min: 0,    max: 100,  dec: 0 },
+  { key: 'fuelSd',    name: 'LOW FUEL LEVEL SHUTDOWN',  unit: '%',   value: 5,    min: 0,    max: 100,  dec: 0 },
+  { key: 'pctEn',     name: 'PCT 1 ENABLED',            unit: '',    value: 0,    min: 0,    max: 1,    dec: 0 },
+  { key: 'pctDay',    name: 'PCT 1 DAY',                unit: '',    value: 0,    min: 0,    max: 7,    dec: 0 },
+  { key: 'pctStart',  name: 'PCT 1 START TIME (HHMM)',  unit: '',    value: 1000, min: 0,    max: 2359, dec: 0 },
+  { key: 'pctDur',    name: 'PCT 1 DURATION',           unit: 'min', value: 30,   min: 1,    max: 999,  dec: 0 }
 ];
+const PRIME_S = 20;                                   /* fuel priming run time (training value) */
+const DAY_NAMES = ['EVERY DAY', 'SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 
 function dtcText(spn, fmi) {
   const k = spn + '/' + fmi;
@@ -360,7 +379,10 @@ function makeController() {
     events: [], seq: 0, condT: {}, runT: 0,
     sp: SP_DEFAULTS.map(s => Object.assign({ def: s.value }, s)),
     psi: false, fahrenheit: false, msg: '', msgT: 0, v: null, dataOk: false,
-    smiResetH: null, smiResetDay: 0, dayNow: 0      // service interval: hours and calendar day at last reset
+    smiResetH: null, smiResetDay: 0, dayNow: 0,     // service interval: hours and calendar day at last reset
+    idle: false, vSet: RATED_V, hzSet10: 600,        // Control menu: idle/rated, desired volts / Hz x10
+    fuel: 70, pump: false, pumpAuto: false, fuelMan: 0, pumpFail: false,   // day tank; fuelMan 0 auto, 1 manual start, -1 manual stop
+    prime: 0, primeDone: false, pctActive: false, clock: { dow: 0, min: 0 }, wasRunning: false
   };
 }
 
@@ -453,8 +475,11 @@ function protections(g, dt) {
   g.runT = engRunning ? g.runT + dt : 0;
   const oilArmed = g.runT >= 10 && !v.oilErr;          // oil checked after warm-up delay
   const coolOk = g.dataOk && !v.coolantErr;
-  condition(g, 'LOW_OIL_WARN', oilArmed && v.oil < spVal(g, 'oilWarn'), dt);
-  condition(g, 'LOW_OIL_SD', oilArmed && v.oil < spVal(g, 'oilSd'), dt);
+  const atIdle = v.rpm < 1300;                          // low idle uses its own oil pressure setpoints
+  condition(g, 'LOW_OIL_WARN', oilArmed && v.oil < spVal(g, atIdle ? 'oilWarnIdle' : 'oilWarn'), dt);
+  condition(g, 'LOW_OIL_SD', oilArmed && v.oil < spVal(g, atIdle ? 'oilSdIdle' : 'oilSd'), dt);
+  condition(g, 'LOW_FUEL_WARN', g.fuel < spVal(g, 'fuelWarn'), dt);
+  condition(g, 'LOW_FUEL_SD', g.fuel < spVal(g, 'fuelSd'), dt);
   condition(g, 'HIGH_COOL_WARN', coolOk && v.coolant >= spVal(g, 'coolWarn'), dt);
   condition(g, 'HIGH_COOL_SD', coolOk && v.coolant >= spVal(g, 'coolSd'), dt);
   condition(g, 'OVERSPEED_SD', g.dataOk && v.rpm >= spVal(g, 'overspeed'), dt);
@@ -477,7 +502,30 @@ function resetSmi(g) {
 }
 
 function enter(g, s) { g.state = s; g.stateT = 0; }
-const wantRun = g => g.mode === MODE.RUN || (g.mode === MODE.AUTO && g.remoteStart);
+const wantRun = g => g.mode === MODE.RUN || (g.mode === MODE.AUTO && (g.remoteStart || g.pctActive));
+
+/* program cycle timer 1: runs the genset (in AUTO) on the chosen day from the start time for the duration */
+function pctTick(g) {
+  const st = spVal(g, 'pctStart'), start = Math.floor(st / 100) * 60 + st % 100, day = spVal(g, 'pctDay');
+  const m = g.clock.min - start;
+  g.pctActive = !!spVal(g, 'pctEn') && (day === 0 || day - 1 === g.clock.dow) && m >= 0 && m < spVal(g, 'pctDur');
+}
+/* day tank and transfer pump (rates sped up for training) */
+function fuelTick(g, dt, running) {
+  if (g.fuelMan === 1 && g.fuel >= 99) { g.fuelMan = 0; g.pumpAuto = false; say(g, 'DAY TANK FULL - PUMP AUTO'); }
+  if (g.fuel <= spVal(g, 'fuelOn')) g.pumpAuto = true;
+  if (g.fuel >= spVal(g, 'fuelOff')) g.pumpAuto = false;
+  g.pump = g.fuelMan === 1 || (g.fuelMan === 0 && g.pumpAuto);
+  const burn = running ? 0.03 + 0.25 * g.loadPct / 100 : 0, flow = g.pump && !g.pumpFail ? 1.2 : 0;   // % per s
+  g.fuel = Math.max(0, Math.min(100, g.fuel + (flow - burn) * dt));
+}
+/* engine fuel priming: only with the engine stopped and the panel in STOP */
+function primeTick(g, dt) {
+  if (g.prime <= 0) return;
+  if (wantRun(g) || g.state !== CS.STOPPED) { g.prime = 0; say(g, 'FUEL PRIMING STOPPED'); return; }
+  g.prime -= dt;
+  if (g.prime <= 0) { g.prime = 0; g.primeDone = true; say(g, 'FUEL PRIMING COMPLETE'); }
+}
 
 function gcTick(g, dt, v, linkUp, dtcs, requestedLoad) {
   g.v = v;
@@ -536,7 +584,10 @@ function gcTick(g, dt, v, linkUp, dtcs, requestedLoad) {
       g.runRequest = false;
       if ((!g.dataOk || v.state === ENG.STOPPED || v.rpm < 30) && g.stateT > 1) enter(g, CS.STOPPED);
   }
-  g.loadPct = g.state === CS.RUNNING ? requestedLoad : 0;
+  g.loadPct = g.state === CS.RUNNING && !g.idle ? requestedLoad : 0;   // breaker open at idle
+  pctTick(g); fuelTick(g, dt, v.state === ENG.RUNNING); primeTick(g, dt);
+  if (g.wasRunning && g.state === CS.STOPPED) { g.idle = false; g.vSet = RATED_V; g.hzSet10 = 600; }   // back to rated / nominal after a stop
+  g.wasRunning = g.state !== CS.STOPPED;
   updateLamps(g);
 }
 
@@ -554,6 +605,11 @@ function keyReset(g) {
   updateLamps(g);
 }
 function bypassCooldown(g) { if (g.state === CS.COOLDOWN) { g.cooldownLeft = 0; say(g, 'COOLDOWN BYPASSED'); } }
+function keyPrime(g) {
+  if (g.prime > 0) { g.prime = 0; say(g, 'FUEL PRIMING STOPPED'); return false; }
+  if (g.state !== CS.STOPPED || g.mode !== MODE.STOP) { say(g, 'STOP ENGINE, SELECT STOP'); return false; }
+  g.prime = PRIME_S; g.primeDone = false; say(g, 'FUEL PRIMING STARTED'); return true;
+}
 function resetCounters(g) { g.cranks = g.starts = 0; say(g, 'COUNTERS RESET'); }
 
 const STATE_NAMES = ['STOPPED', 'STARTING', 'CRANK REST', 'RUNNING', 'COOLDOWN', 'STOPPING'];
@@ -567,7 +623,7 @@ function sortedEvents(g) {
 if (typeof module !== 'undefined') {
   module.exports = { ENG, FAULT, MODE, CS, EVT, EVS, LAMP, makeEngine, engineStep, ecuDtcs, makeController,
     gcTick, smiHoursLeft, smiDaysLeft, smiDue, resetSmi, keyRun, keyAuto, keyStop, keyAck, keyReset, bypassCooldown, resetCounters, sortedEvents,
-    STATE_NAMES, MODE_NAMES, STATUS_NAMES, spVal };
+    STATE_NAMES, MODE_NAMES, STATUS_NAMES, spVal, keyPrime, PRIME_S };
 }
 
 
@@ -685,7 +741,8 @@ const raiseTo = l => (l < 2 && !sec.pw2) ? 2 : l;          /* go up to the highe
 sec.level = minLevel();
 /* level needed to change each setpoint / run each function */
 const SP_LEVEL = { cooldown: 1, crankTime: 2, cranks: 2, battLow: 2, oilWarn: 2, coolWarn: 2,
-                   oilSd: 3, coolSd: 3, overspeed: 3, smiHours: 3, smiDays: 3 };
+                   oilSd: 3, coolSd: 3, overspeed: 3, smiHours: 3, smiDays: 3,
+                   oilWarnIdle: 2, oilSdIdle: 3, fuelOn: 2, fuelOff: 2, fuelWarn: 2, fuelSd: 3, pctEn: 2, pctDay: 2, pctStart: 2, pctDur: 2 };
 const ACT_LEVEL = { resetcnt: 3, smireset: 3 };
 const needFor = it => it.kind === 'sp' ? (SP_LEVEL[it.key] || 2) : it.kind === 'resetcnt' ? ACT_LEVEL.resetcnt :
                       it.kind === 'secpw' ? it.need : 0;
@@ -718,17 +775,20 @@ const SUB = (label, title, items) => ({ label, kind: 'sub', menu: { title, items
 const SCR = (label, scr) => ({ label, kind: 'scr', scr });
 const MAIN = { title: 'MAIN MENU', items: [
   SUB('VIEW', 'VIEW', [SCR('EVENT LOG', 'LOG'), SCR('GENSET OVERVIEW', 'GEN'), SCR('ENGINE OVERVIEW', 'ENG'), SCR('AC OVERVIEW', 'AC'), NA('I/O STATUS'), SCR('NETWORK STATUS', 'NET')]),
-  SUB('CONTROL', 'CONTROL', [NA('VOLT/HZ CONTROL'), NA('IDLE/RATED'), NA('PROGRAM CYCLE TIMER'), NA('FUEL TRANSFER'), NA('ENGINE FUEL PRIMING')]),
+  SUB('CONTROL', 'CONTROL', [SCR('VOLT/HZ CONTROL', 'VHZ'), SCR('IDLE/RATED', 'IDLE'), SCR('PROGRAM CYCLE TIMER', 'PCT'), SCR('FUEL TRANSFER', 'FUEL'), SCR('ENGINE FUEL PRIMING', 'PRIME')]),
   SUB('CONFIGURE', 'CONFIGURE', [{ label: 'SECURITY', kind: 'sub', menu: SEC_MENU }, NA('INPUTS & OUTPUTS'),
     SUB('ALL SETPOINTS', 'ALL SETPOINTS', [
       SUB('CONTROL', 'CONTROL', [SUB('AUTOMATIC START/STOP', 'AUTOMATIC START/STOP', [SP('COOLDOWN DURATION', 'cooldown')]),
-        NA('GENERATOR BREAKER CONTROL'), NA('FUEL TRANSFER'), NA('LOAD SHED CONDITIONS')]),
+        NA('GENERATOR BREAKER CONTROL'), SUB('FUEL TRANSFER', 'FUEL TRANSFER', [SP('FUEL PUMP ON LEVEL', 'fuelOn'), SP('FUEL PUMP OFF LEVEL', 'fuelOff')]),
+        NA('LOAD SHED CONDITIONS')]),
       SUB('ENG MONITOR/PROTECTION', 'ENG MONITOR/PROTECTION', [
         SUB('BATTERY VOLTAGE MONITOR', 'BATTERY VOLTAGE MONITOR', [SP('LOW BATTERY VOLTAGE', 'battLow')]),
         SUB('CRANK/START COUNTERS', 'CRANK/START COUNTERS', [SP('CRANK DURATION', 'crankTime'), SP('NUMBER OF CRANKS', 'cranks')]),
         SUB('ENG COOLANT TEMP MONITOR', 'ENG COOLANT TEMP MONITOR', [SP('HIGH TEMP WARNING', 'coolWarn'), SP('HIGH TEMP SHUTDOWN', 'coolSd')]),
-        SUB('ENG OIL PRESSURE MONITOR', 'ENG OIL PRESSURE MONITOR', [SP('LOW PRESSURE WARNING', 'oilWarn'), SP('LOW PRESSURE SHUTDOWN', 'oilSd')]),
+        SUB('ENG OIL PRESSURE MONITOR', 'ENG OIL PRESSURE MONITOR', [SP('LOW PRESSURE WARNING', 'oilWarn'), SP('LOW PRESSURE SHUTDOWN', 'oilSd'),
+          SP('LOW IDLE PRES WARNING', 'oilWarnIdle'), SP('LOW IDLE PRES SHUTDOWN', 'oilSdIdle')]),
         SUB('ENGINE SPEED MONITOR', 'ENGINE SPEED MONITOR', [SP('OVERSPEED', 'overspeed')]),
+        SUB('FUEL LEVEL MONITOR', 'FUEL LEVEL MONITOR', [SP('LOW LEVEL WARNING', 'fuelWarn'), SP('LOW LEVEL SHUTDOWN', 'fuelSd')]),
         NA('ENHANCED ENGINE MONITOR'),
         SUB('SERVICE MAINT INTERVAL', 'SERVICE MAINT INTERVAL', [SP('LEVEL 1 CYCLE INTERVAL HRS', 'smiHours'), SP('LEVEL 1 CYCLE INTERVAL DAYS', 'smiDays')])]),
       NA('EVENTS'), NA('GEN MONITOR/PROTECTION'), NA('NETWORK'), NA('REDUCED POWER MODE'), NA('PROG KW RELAY TRIP'), NA('INPUTS & OUTPUTS')]),
@@ -743,12 +803,13 @@ const MAIN = { title: 'MAIN MENU', items: [
 const ui = { scr: 'AC', fromMenu: false, stack: [], listSel: 0, detail: null, na: '', ed: null, bypass: false,
   pressed: {}, pressT: {}, titleT: 0, confirm: null };
 
-function go(scr, fromMenu) { ui.scr = scr; ui.fromMenu = !!fromMenu; if (!fromMenu) ui.stack = []; if (scr === 'LOG') ui.listSel = 0; }
+function go(scr, fromMenu) { ui.sel = null; ui.scr = scr; ui.fromMenu = !!fromMenu; if (!fromMenu) ui.stack = []; if (scr === 'LOG') ui.listSel = 0; }
 function openMenu() { ui.stack = [{ m: MAIN, sel: 0 }]; ui.scr = 'MENU'; }
 const top = () => ui.stack[ui.stack.length - 1];
 
-function startEdit(key) {
+function startEdit(key, backTo) {
   const s = g.sp.find(x => x.key === key);
+  ui.edBack = backTo || 'MENU';
   const nd = String(s.max).length;
   ui.ed = { key, val: s.value, nd, cur: nd - 1 };
   ui.scr = 'EDIT';
@@ -783,7 +844,8 @@ function menuSelect() {
   }
 }
 function back() {
-  if (ui.scr === 'EDIT' || ui.scr === 'PWD') { ui.scr = 'MENU'; return; }
+  if (ui.scr === 'EDIT') { ui.scr = ui.edBack || 'MENU'; return; }
+  if (ui.scr === 'PWD') { ui.scr = 'MENU'; return; }
   if (ui.scr === 'DETAIL') { ui.scr = 'LOG'; return; }
   if (ui.scr === 'MENU') { if (ui.stack.length > 1) ui.stack.pop(); else go('AC', false); return; }
   if (ui.fromMenu && ui.stack.length) { ui.scr = 'MENU'; return; }
@@ -811,6 +873,40 @@ function onKey(k) {
   else if (s === 'GEN') { if (k === 'F1') go('ENG', ui.fromMenu); if (k === 'F3' || k === 'UP') go('AC', ui.fromMenu); }
   else if (s === 'ENG') { if (k === 'F1') go('AC', ui.fromMenu); if (k === 'F4' || k === 'DOWN') go('ENG2', ui.fromMenu); }
   else if (s === 'ENG2') { if (k === 'F1') go('AC', ui.fromMenu); if (k === 'F3' || k === 'UP') go('ENG', ui.fromMenu); }
+  else if (s === 'VHZ') {
+    const v0 = g.vSet, h0 = g.hzSet10;
+    if (k === 'UP') g.vSet = Math.min(528, g.vSet + 2);
+    if (k === 'DOWN') g.vSet = Math.max(432, g.vSet - 2);
+    if (k === 'RIGHT') g.hzSet10 = Math.min(630, g.hzSet10 + 1);
+    if (k === 'LEFT') g.hzSet10 = Math.max(570, g.hzSet10 - 1);
+    if (k === 'OK') { g.vSet = 480; g.hzSet10 = 600; g.msg = 'NOMINAL 480 V / 60.0 Hz'; g.msgT = 2; }
+    if (g.vSet !== v0 || g.hzSet10 !== h0) lessonLog(`Panel: desired ${g.vSet} V / ${(g.hzSet10 / 10).toFixed(1)} Hz`);
+  }
+  else if (s === 'IDLE') {
+    if (k === 'UP' || k === 'DOWN') ui.sel = ui.sel ? 0 : 1;
+    if (k === 'OK') { g.idle = ui.sel === 1; g.msg = g.idle ? 'IDLE: GEN OUTPUT OFF' : 'RATED SPEED'; g.msgT = 3; lessonLog(`Panel: ${g.idle ? 'low idle' : 'rated speed'} selected`); }
+  }
+  else if (s === 'PCT') {
+    if (k === 'UP') ui.sel = (ui.sel + 3) % 4;
+    if (k === 'DOWN') ui.sel = (ui.sel + 1) % 4;
+    if (k === 'OK' && !denied(2)) {
+      const S = key => g.sp.find(x => x.key === key);
+      if (ui.sel === 0) { S('pctEn').value ^= 1; save(); lessonLog(`Panel: cycle timer 1 ${S('pctEn').value ? 'enabled' : 'disabled'}`); }
+      if (ui.sel === 1) { S('pctDay').value = (S('pctDay').value + 1) % 8; save(); lessonLog(`Panel: cycle timer 1 day ${DAY_NAMES[S('pctDay').value]}`); }
+      if (ui.sel === 2) startEdit('pctStart', 'PCT');
+      if (ui.sel === 3) startEdit('pctDur', 'PCT');
+    }
+  }
+  else if (s === 'FUEL') {
+    const m0 = g.fuelMan;
+    if (k === 'UP') { g.fuelMan = 1; g.msg = 'FUEL PUMP START'; g.msgT = 2; }
+    if (k === 'DOWN') { g.fuelMan = -1; g.msg = 'FUEL PUMP STOP'; g.msgT = 2; }
+    if (k === 'OK') { g.fuelMan = 0; g.msg = 'FUEL TRANSFER AUTO'; g.msgT = 2; }
+    if (g.fuelMan !== m0) lessonLog(`Panel: fuel transfer ${['MANUAL STOP', 'AUTO', 'MANUAL START'][g.fuelMan + 1]}`);
+  }
+  else if (s === 'PRIME') {
+    if (k === 'OK') { const on = keyPrime(g); if (on) lessonLog('Panel: fuel priming started'); }
+  }
   else if (s === 'SMI') {
     if (k === 'OK' && !denied(ACT_LEVEL.smireset)) ui.confirm = { q: 'RESET SERVICE INTERVAL?', fn: () => { resetSmi(g); save(); lessonLog('Panel: service maintenance interval reset'); } };
   }
@@ -860,7 +956,8 @@ function onKey(k) {
     if (k === 'OK') {
       const sp = g.sp.find(x => x.key === e.key);
       if (e.val < sp.min || e.val > sp.max) { g.msg = `RANGE ${sp.min} TO ${sp.max}`; g.msgT = 3; }
-      else { sp.value = e.val; save(); g.msg = 'SETPOINT SAVED'; g.msgT = 2; ui.scr = 'MENU'; lessonLog(`Setpoint ${sp.name} = ${fmtSp(sp, sp.value)}`); }
+      else if (sp.key === 'pctStart' && e.val % 100 > 59) { g.msg = 'INVALID TIME (HHMM)'; g.msgT = 3; }
+      else { sp.value = e.val; save(); g.msg = 'SETPOINT SAVED'; g.msgT = 2; ui.scr = ui.edBack || 'MENU'; lessonLog(`Setpoint ${sp.name} = ${fmtSp(sp, sp.value)}`); }
     }
   }
 }
@@ -896,7 +993,9 @@ tb.addEventListener('pointerdown', e => { ui.titleT = performance.now(); e.preve
 const STAR = '****';
 const fmtTemp = (c, ok) => !ok ? STAR : g.fahrenheit ? Math.round(c * 9 / 5 + 32) + ' F' : Math.round(c) + ' C';
 const fmtPres = (k, ok) => !ok ? STAR : g.psi ? Math.round(k * 0.145038) + ' psi' : Math.round(k) + ' kPa';
-const fmtSp = (s, v) => (s.dec ? (v / 10).toFixed(1) : String(v)) + (s.unit ? ' ' + s.unit : '');
+const fmtSp = (s, v) => s.key === 'pctStart' ? `${String(Math.floor(v / 100)).padStart(2, '0')}:${String(v % 100).padStart(2, '0')}` :
+  s.key === 'pctEn' ? (v ? 'YES' : 'NO') : s.key === 'pctDay' ? DAY_NAMES[v] :
+  (s.dec ? (v / 10).toFixed(1) : String(v)) + (s.unit ? ' ' + s.unit : '');
 const val = (ok, s) => ok ? s : STAR;
 function smiText() {
   const hOn = spVal(g, 'smiHours') > 0, dOn = spVal(g, 'smiDays') > 0;
@@ -946,7 +1045,8 @@ function draw() {
       const cd = g.state === CS.COOLDOWN, s = Math.max(0, Math.ceil(g.cooldownLeft));
       const r = [['CONTROL MODE', MODE_NAMES[g.mode]], ['ENGINE STATE', STATE_NAMES[g.state]],
         [cd ? 'COOLDOWN LEFT' : 'COOLDOWN TIME', cd ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : spVal(g, 'cooldown') + ':00'],
-        ['REMOTE START', g.remoteStart ? 'ACTIVE' : 'INACTIVE'], ['GENSET LOAD', g.loadPct + ' %']];
+        ['REMOTE START', g.remoteStart ? 'ACTIVE' : g.pctActive ? 'CYCLE TIMER' : 'INACTIVE'], ['GENSET LOAD', g.loadPct + ' %'],
+        ['DAY TANK', Math.round(g.fuel) + ' %' + (g.pump ? ' PUMP ON' : '')]];
       if (g.state === CS.STARTING || g.state === CS.CRANK_REST) r.push(['CRANK ATTEMPT', `${g.crankAttempt} OF ${spVal(g, 'cranks')}`]);
       rows(r); soft(); break;
     }
@@ -1015,6 +1115,42 @@ function draw() {
       const fps = ecmOk ? 44 + Math.round(Math.random() * 3) : 0;
       rows([['PRIMARY DATALINK (J1939)', ''], ['  CAN STATE', passive ? 'ERROR PASSIVE' : 'OK'], ['  ECM FRAMES / s', String(fps)],
             ['  RX ERROR COUNT', String(sim.canRec)], ['ENGINE ECM', ecmOk ? 'COMMUNICATING' : 'NO DATA'], ['RS-485 SCADA DATA LINK', ''], ['  MODBUS', 'NOT FITTED']]);
+      soft(); break;
+    }
+    case 'VHZ':
+      title('VOLT/HZ CONTROL');
+      rows([['GEN VOLTAGE (L-L)', val(ok, v.vll + ' V')], ['DESIRED VOLTAGE', g.vSet + ' V'], ['GEN FREQUENCY', val(ok, v.hz.toFixed(1) + ' Hz')],
+            ['DESIRED FREQUENCY', (g.hzSet10 / 10).toFixed(1) + ' Hz'], ['ENGINE SPEED', val(ok, v.rpm + ' rpm')], ['▲▼ VOLTS   ◀▶ HZ'], ['OK = NOMINAL   ESC = BACK']]);
+      soft(); break;
+    case 'IDLE': {
+      title('IDLE/RATED');
+      if (ui.sel == null) ui.sel = g.idle ? 1 : 0;
+      rows([['SPEED MODE', g.idle ? 'LOW IDLE' : 'RATED'], ['ENGINE SPEED', val(ok, v.rpm + ' rpm')], ['GEN FREQUENCY', val(ok, v.hz.toFixed(1) + ' Hz')], [],
+            ['  RATED', g.idle ? '' : '◀'], ['  IDLE', g.idle ? '◀' : ''], ['▲▼ SELECT   OK = APPLY']]);
+      hl = 4 + ui.sel; soft(); break;
+    }
+    case 'PCT': {
+      title('PROGRAM CYCLE TIMER 1');
+      if (ui.sel == null) ui.sel = 0;
+      const S = key => g.sp.find(x => x.key === key), c = g.clock;
+      rows([['ENABLED', fmtSp(S('pctEn'), S('pctEn').value)], ['DAY', DAY_NAMES[S('pctDay').value]], ['START TIME', fmtSp(S('pctStart'), S('pctStart').value)],
+            ['DURATION', S('pctDur').value + ' min'], ['OUTPUT', 'START (IN AUTO)'],
+            [`NOW ${DAY_NAMES[c.dow + 1]} ${String(Math.floor(c.min / 60)).padStart(2, '0')}:${String(c.min % 60).padStart(2, '0')}`, g.pctActive ? 'ACTIVE' : 'INACTIVE'],
+            ['▲▼ SELECT   OK = CHANGE']]);
+      hl = ui.sel; soft('', '', '', sec.level >= 2 ? '' : '\u{1F512}2'); break;
+    }
+    case 'FUEL':
+      title('FUEL TRANSFER');
+      rows([['LEVEL', Math.round(g.fuel) + ' %', g.fuel], ['TRANSFER PUMP', g.pump ? (g.pumpFail ? 'ON - NO FLOW?' : 'RUNNING') : 'STOPPED'],
+            ['CONTROL', ['MANUAL STOP', 'AUTO', 'MANUAL START'][g.fuelMan + 1]], ['AUTO ON / OFF AT', `${spVal(g, 'fuelOn')} / ${spVal(g, 'fuelOff')} %`],
+            ['LOW LEVEL ALARM', spVal(g, 'fuelWarn') + ' %'], ['▲ START   ▼ STOP'], ['OK = AUTO   ESC = BACK']]);
+      soft(); break;
+    case 'PRIME': {
+      title('ENGINE FUEL PRIMING');
+      const can = g.state === CS.STOPPED && g.mode === MODE.STOP, s = Math.ceil(g.prime);
+      rows([['STATUS', g.prime > 0 ? `PRIMING 0:${String(s).padStart(2, '0')}` : can ? 'READY' : 'NOT AVAILABLE'], ['PRIMING TIME', PRIME_S + ' s'],
+            ['CONTROL MODE', MODE_NAMES[g.mode]], ['ENGINE STATE', STATE_NAMES[g.state]], [], [can || g.prime > 0 ? '' : 'STOP THE ENGINE FIRST'],
+            [g.prime > 0 ? 'OK = STOP PRIMING' : 'OK = START PRIMING']]);
       soft(); break;
     }
     case 'SMI': {
@@ -1164,6 +1300,13 @@ function tick() {
   if (sec.level === 3 && performance.now() - sec.lastKey > 600000) {   /* 10 min without a key */
     sec.level = minLevel(); lessonLog('Panel: level 3 timed out');
   }
+  { const d = new Date(); g.clock = { dow: d.getDay(), min: d.getHours() * 60 + d.getMinutes() }; }
+  g.pumpFail = has(sim.faults, FAULT.FUEL_PUMP);
+  eng.target = g.idle ? IDLE : g.hzSet10 * 3; eng.vSet = g.vSet;           /* Control menu: idle/rated, desired Hz and volts */
+  if (g.primeDone) {
+    g.primeDone = false; lessonLog('Panel: fuel priming complete');
+    if (has(sim.faults, FAULT.NO_START)) { sim.faults &= ~(1 << FAULT.NO_START); lessonLog('Fuel system primed: air purged, engine will now start'); refreshDrawer(); }
+  }
   const dtcs = ecuDtcs(sim.faults, v, DT);
   gcTick(g, DT, v, true, dtcs, sim.load);
   v = engineStep(eng, DT, sim.faults, g.loadPct, g.runRequest);
@@ -1191,7 +1334,8 @@ const FAULT_INFO = [
   { bit: FAULT.OVERHEAT, t: 'Engine genuinely overheating', d: 'Coolant climbs to 118 °C: warning at 102, shutdown at 107.', c: 'SPN 110 FMI 0 + panel shutdown' },
   { bit: FAULT.LOW_OIL, t: 'Genuinely low oil pressure', d: 'About a third of normal: low oil shutdown.', c: 'SPN 100 FMI 1 + panel shutdown' },
   { bit: FAULT.CHARGING, t: 'Alternator not charging', d: 'Battery falls from 13.9 V to 11.6 V over a couple of minutes.', c: 'SPN 168 FMI 1' },
-  { bit: FAULT.NO_START, t: 'Engine won’t start (no fuel)', d: 'Cranks but never fires: fail to start after the set crank attempts.', c: 'FAIL TO START' },
+  { bit: FAULT.NO_START, t: 'Engine won’t start (air in fuel)', d: 'Cranks but never fires: fail to start after the set crank attempts. A full fuel prime (MENU > CONTROL > ENGINE FUEL PRIMING) clears it.', c: 'FAIL TO START' },
+  { bit: FAULT.FUEL_PUMP, t: 'Fuel transfer pump failed', d: 'Pump runs but moves no fuel: day tank keeps falling to the low level alarms.', c: 'LOW FUEL LEVEL' },
   { bit: FAULT.ECU_OFFLINE, t: 'Engine ECU offline', d: 'No engine data: values show ****, data link warning.', c: 'ECM DATA LINK FAIL' },
   { bit: FAULT.CAN_TERM, t: 'CAN termination removed', d: 'Data drops out at random; CAN error count climbs.', c: 'Intermittent comms' }
 ];
@@ -1219,6 +1363,7 @@ function refreshDrawer() {
   $('swRemote').setAttribute('aria-checked', g.remoteStart ? 'true' : 'false');
   document.querySelectorAll('[data-snd]').forEach(s => s.setAttribute('aria-checked', snd[s.dataset.snd] ? 'true' : 'false'));
   $('load').value = sim.load; $('loadOut').textContent = sim.load + '%';
+  $('tank').value = Math.round(g.fuel); $('tankOut').textContent = Math.round(g.fuel) + '%';
   $('armState').textContent = sim.armed ? `Armed: ${faultNames(sim.armed.mask)} after ${sim.armed.after} s of running (engine has run ${Math.floor(sim.runTime)} s).` : 'Nothing armed.';
   { const s = smiText(); $('smiState').textContent = `Remaining: ${s.h}, ${s.d}.`; }
   $('secState').textContent = `Panel at level ${sec.level}. Level 1 password ${sec.pw1 ? 'set' : 'off'}, level 2 ${sec.pw2 ? 'set' : 'off'}, SCADA ${sec.pwS ? 'set' : 'off'}.`;
@@ -1265,6 +1410,8 @@ $('clearLog').addEventListener('click', () => { g.events = []; lastEvents = ''; 
 $('defaults').addEventListener('click', () => { g.sp.forEach(s => { s.value = s.def; }); save(); lessonLog('Setpoints restored to defaults'); dmsg('Setpoints restored.'); });
 $('load').addEventListener('input', e => { sim.load = +e.target.value; $('loadOut').textContent = sim.load + '%'; });
 $('load').addEventListener('change', () => lessonLog(`Load set to ${sim.load}%`));
+$('tank').addEventListener('input', e => { g.fuel = +e.target.value; $('tankOut').textContent = g.fuel + '%'; });
+$('tank').addEventListener('change', () => lessonLog(`Day tank set to ${Math.round(g.fuel)}%`));
 $('swRemote').addEventListener('click', () => { g.remoteStart = !g.remoteStart; lessonLog(`Remote start ${g.remoteStart ? 'ON' : 'OFF'}`); refreshDrawer(); });
 document.querySelectorAll('[data-snd]').forEach(s => s.addEventListener('click', () => { snd[s.dataset.snd] = !snd[s.dataset.snd]; saveSnd(); audioInit(); refreshDrawer(); }));
 $('sndBtn').addEventListener('click', () => { snd.on = !snd.on; saveSnd(); sndButton(); if (snd.on) audioInit(); else if (A) soundTick(); });
@@ -1363,13 +1510,16 @@ function nav(...labels) {
 }
 /* known starting states */
 function clearUi() { go('AC'); ui.bypass = false; ui.confirm = null; ui.ed = null; ui.pw = null; }
+function resetCtl() { g.idle = false; g.vSet = 480; g.hzSet10 = 600; g.fuelMan = 0; g.prime = 0; if (g.fuel < 30) g.fuel = 70; }
+const setSp = (k, v) => { g.sp.find(s => s.key === k).value = v; save(); };
+const hhmm = () => { const d = new Date(); return d.getHours() * 100 + d.getMinutes(); };
 const PREP = {
   stopped: () => [
-    { run() { sim.faults = 0; sim.armed = null; g.remoteStart = false; keyStop(g); if (g.state === CS.COOLDOWN) g.cooldownLeft = 0; clearUi(); refreshDrawer(); }, ms: 200, say: 'Getting the panel ready…', prep: true },
+    { run() { sim.faults = 0; sim.armed = null; g.remoteStart = false; resetCtl(); if (spVal(g, 'pctEn')) setSp('pctEn', 0); keyStop(g); if (g.state === CS.COOLDOWN) g.cooldownLeft = 0; clearUi(); refreshDrawer(); }, ms: 200, say: 'Getting the panel ready…', prep: true },
     { wait: () => eng.state === ENG.STOPPED && g.state === CS.STOPPED, timeout: 40000, say: 'Getting ready: waiting for the engine to stop…', prep: true },
     { run() { keyAck(g); keyReset(g); clearUi(); }, ms: 200, prep: true } ],
   running: () => [
-    { run() { sim.faults = 0; sim.armed = null; g.remoteStart = false; keyAck(g); keyReset(g); keyRun(g); clearUi(); refreshDrawer(); }, ms: 200, say: 'Getting the panel ready…', prep: true },
+    { run() { sim.faults = 0; sim.armed = null; g.remoteStart = false; resetCtl(); if (spVal(g, 'pctEn')) setSp('pctEn', 0); keyAck(g); keyReset(g); keyRun(g); clearUi(); refreshDrawer(); }, ms: 200, say: 'Getting the panel ready…', prep: true },
     { wait: () => g.state === CS.RUNNING && eng.state === ENG.RUNNING, timeout: 45000, say: 'Getting ready: starting the engine…', prep: true },
     { run() { clearUi(); }, ms: 200, prep: true } ],
   level: n => [{ run() { if (sec.level < n) { sec.level = n; sec.lastKey = performance.now(); lessonLog(`Guide: security level ${n} granted for this task`); } }, ms: 10, prep: true }],
@@ -1453,6 +1603,70 @@ const TASKS = [
     { wait: () => g.state === CS.COOLDOWN || g.state === CS.STOPPING || g.state === CS.STOPPED, timeout: 8000, say: 'The genset goes into cooldown, then stops.' },
     { read: 1, say: 'Done. It stays in AUTO, ready for the next start.' } ] },
 
+  { id: 'vhz', t: 'Adjust generator voltage and frequency', d: 'Control > Volt/Hz: trim the desired volts and Hz while running.', steps: () => [
+    ...PREP.running(), ...nav('CONTROL', 'VOLT/HZ CONTROL'),
+    { read: 1, say: 'Actual and desired voltage and frequency. Nominal is 480 V, 60.0 Hz.' },
+    { key: 'UP', n: 5, say: 'Press ▲ 5 times: desired voltage goes up 2 V each press.' },
+    { wait: () => g.v.vll >= 486, timeout: 6000, say: 'The regulator raises the generator voltage to match…' },
+    { key: 'RIGHT', n: 5, say: 'Press ▶ 5 times: desired frequency goes up 0.1 Hz each press.' },
+    { wait: () => g.v.hz >= 60.4, timeout: 8000, say: 'The engine speeds up: about 30 rpm per 0.1 Hz…' },
+    { read: 1, say: 'Used when paralleling or to match the load’s needs. Check the AC page values.' },
+    { key: 'OK', say: 'Press OK to go back to nominal 480 V / 60.0 Hz.' },
+    { read: 1, say: 'Done. The trim also resets when the engine stops.' } ] },
+
+  { id: 'idle', t: 'Run at low idle, then rated', d: 'Control > Idle/Rated: warm-up or troubleshooting at low idle.', steps: () => [
+    ...PREP.running(), ...nav('CONTROL', 'IDLE/RATED'),
+    { key: 'DOWN', say: 'Press ▼ to select IDLE.' },
+    { key: 'OK', say: 'Press OK to apply.' },
+    { wait: () => g.v.rpm < 800, timeout: 10000, say: 'The engine drops to low idle (650 rpm)…' },
+    { read: 1, say: 'At idle the generator puts out no usable power and the load is dropped. Low idle oil pressure setpoints apply.' },
+    { key: 'UP', say: 'Press ▲ to select RATED.' },
+    { key: 'OK', say: 'Press OK to apply.' },
+    { wait: () => g.v.rpm > 1750, timeout: 10000, say: 'The engine ramps back to rated speed (1800 rpm, 60 Hz)…' },
+    { read: 1, say: 'Done. The panel always starts at rated; IDLE resets when the engine stops.' } ] },
+
+  { id: 'prime', t: 'Prime the fuel system, then start', d: 'Control > Engine Fuel Priming after fuel filter work.', steps: () => [
+    ...PREP.stopped(),
+    { run() { sim.faults |= 1 << FAULT.NO_START; lessonLog('Guide: air in the fuel system (filters just changed)'); refreshDrawer(); }, ms: 1800, say: 'The fuel filters were just changed: there is air in the fuel system.' },
+    ...nav('CONTROL', 'ENGINE FUEL PRIMING'),
+    { read: 1, say: 'Priming needs the engine stopped and the panel in STOP.' },
+    { key: 'OK', say: 'Press OK to start the priming pump.' },
+    { wait: () => g.prime <= 0 && !has(sim.faults, FAULT.NO_START), timeout: 30000, say: () => g.prime > 0 ? `Priming… ${Math.ceil(g.prime)} s left. The ECM runs the electric priming pump.` : 'Priming complete.' },
+    { key: 'RUN', say: 'Press RUN to start the engine.' },
+    { wait: () => g.state === CS.RUNNING, timeout: 45000, say: 'With the air purged, the engine starts normally…' },
+    { read: 1, say: 'Done. Without priming it would crank, fail to fire, and shut down on FAIL TO START.' } ] },
+
+  { id: 'fuel', t: 'Run the fuel transfer pump by hand', d: 'Control > Fuel Transfer: manual start / stop, back to AUTO.', steps: () => [
+    ...PREP.idle(), { run() { g.fuel = 40; g.fuelMan = 0; g.pumpAuto = false; resetCtl(); }, ms: 10, prep: true },
+    ...nav('CONTROL', 'FUEL TRANSFER'),
+    { read: 1, say: 'Day tank at 40 %. In AUTO the pump starts at 25 % and stops at 85 %.' },
+    { key: 'UP', say: 'Press ▲ to start the transfer pump by hand.' },
+    { wait: () => g.fuel >= 55, timeout: 30000, say: 'The pump fills the day tank from the main tank…' },
+    { key: 'DOWN', say: 'Press ▼ to stop the pump.' },
+    { read: 1, say: 'In MANUAL STOP the pump will not run, even when the level is low.' },
+    { key: 'OK', say: 'Press OK to return to AUTO control.' },
+    { read: 1, say: 'Done. Always leave fuel transfer in AUTO.' } ] },
+
+  { id: 'pct', t: 'Program an exercise run (cycle timer)', d: 'Control > Program Cycle Timer: start in AUTO on a schedule. Level 2.', steps: () => {
+    const now = hhmm(), hh = String(now).padStart(4, '0');
+    return [...PREP.stopped(), ...PREP.level(2),
+      { run() { setSp('pctDay', 0); setSp('pctEn', 0); }, ms: 10, prep: true },
+      ...nav('CONTROL', 'PROGRAM CYCLE TIMER'),
+      { key: 'OK', say: 'ENABLED is highlighted: press OK to switch it to YES.' },
+      { key: 'DOWN', say: 'Press ▼ to DAY.' },
+      { read: 1, say: 'EVERY DAY. OK steps through SUN to SAT for a weekly exercise.' },
+      { key: 'DOWN', say: 'Press ▼ to START TIME.' },
+      { key: 'OK', say: 'Press OK to edit the start time.' },
+      { digits: 'ed', target: () => hh, say: `Enter ${hh.slice(0, 2)}:${hh.slice(2)} (now, so it runs straight away): ◀ ▶ digit, ▲ ▼ value.` },
+      { key: 'OK', say: 'Press OK to save the start time.' },
+      { key: 'DOWN', say: 'Press ▼ to DURATION.' },
+      { key: 'OK', say: 'Press OK to edit the duration.' },
+      { digits: 'ed', target: () => '002', say: 'Enter 2 minutes for this demo (a real exercise is often 30 min).' },
+      { key: 'OK', say: 'Press OK to save.' },
+      { read: 1, say: 'The timer is ACTIVE, but it only starts the genset in AUTO.' },
+      { key: 'AUTO', say: 'Press AUTO.' },
+      { wait: () => g.state === CS.RUNNING, timeout: 45000, say: 'The cycle timer starts the genset…' },
+      { read: 1, say: 'Done. It runs for 2 min, then cools down and stops, and stays in AUTO.' } ]; } },
   { id: 'l3', t: 'Get security level 3 (phone-in)', d: 'Read the 16-digit number to the dealer, enter the response.', steps: () => [
     ...PREP.idle(), { run() { sec.level = minLevel(); }, ms: 10, prep: true },
     ...nav('CONFIGURE', 'SECURITY', 'ENTER LEVEL 3'),
