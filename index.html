@@ -116,6 +116,12 @@ input[type=range]{width:100%;height:44px;accent-color:#5fd3f3}
       <label class="rowf note" style="margin-top:6px"><input type="checkbox" id="linkLock" checked> Lock the instructor panel with my PIN</label>
       <div class="rowf" style="margin-top:6px"><button class="btn primary" id="makeLink">Create link</button><button class="btn" id="copyLink">Copy</button></div>
       <input type="text" id="linkOut" readonly aria-label="Student link" style="width:100%;margin-top:6px" placeholder="Link appears here">
+      <h3>Panel security (dealer TC)</h3>
+      <p class="note">Students enter level 3 under MENU &gt; CONFIGURE &gt; SECURITY &gt; ENTER LEVEL 3. They read you the 16-digit phone-in number; type it here and give them the response.</p>
+      <div class="rowf"><input type="text" id="l3ch" inputmode="numeric" maxlength="19" placeholder="Phone-in number" aria-label="Phone-in number" style="width:13em"><button class="btn" id="l3go">Get response</button></div>
+      <div class="note" id="l3out" style="font:15px ui-monospace,Consolas,monospace;color:#e8ecf1;margin-top:6px"></div>
+      <div class="note" id="secState" style="margin-top:6px"></div>
+      <div class="rowf" style="margin-top:6px"><button class="btn" id="l3now">Grant level 3 now</button><button class="btn warn" id="secClear">Clear panel passwords</button></div>
       <h3>Settings</h3>
       <div class="rowf"><input type="password" id="setPin" inputmode="numeric" placeholder="New PIN" autocomplete="off" aria-label="New instructor PIN" style="width:9em"><button class="btn" id="savePin">Set PIN</button><span class="note" id="pinState"></span></div>
       <div class="f"><div class="t">Engine sound</div><button class="sw" role="switch" aria-checked="false" data-snd="engine" aria-label="Engine sound"></button><div class="d">Starter, engine and turbo. Pitch follows engine speed; load makes it work harder.</div></div>
@@ -143,6 +149,7 @@ input[type=range]{width:100%;height:44px;accent-color:#5fd3f3}
       <tr><td>MENU</td><td>Main menu: View, Control, Configure, Software Info, Preferences.</td></tr>
       <tr><td>Setpoints</td><td>Configure &gt; All Setpoints. Left/right picks a digit, up/down changes it, OK saves.</td></tr>
       <tr><td>Service interval</td><td>Configure &gt; Reset Counters &gt; Service Maintenance Interval shows hours and days left. OK resets it after a confirmation. The intervals are under All Setpoints &gt; Eng Monitor/Protection.</td></tr>
+      <tr><td>Security</td><td>Configure &gt; Security: levels 0-3. Level 1/2 passwords are optional (single 0 = off). Level 3 is a phone-in code: the instructor gives the response. A padlock with a number means that level is needed.</td></tr>
       <tr><td>Lamp test</td><td>Preferences &gt; Lamp Test, hold OK.</td></tr>
       <tr><td>Sound</td><td>Engine, starter and alarm horn sounds start with your first key press. The Sound button mutes them.</td></tr>
       <tr><td>Instructor panel</td><td>Press and hold the display's title bar for 3 seconds.</td></tr>
@@ -630,6 +637,43 @@ function layout() {
 window.addEventListener('resize', layout);
 layout();
 
+/* ---------- security (EMCP 4.3/4.4 guide, chapter 6) ----------
+   Level 0-3. Level 1 and 2 passwords are optional (blank / single 0 = disabled); with
+   neither set the panel sits at level 2. Level 3 is a phone-in challenge: the panel shows a
+   16-digit number, the dealer TC (here: the instructor panel) gives back a 16-digit response.
+   Level 3 drops back to the minimum after 10 minutes without a key press. */
+const sec = { pw1: store.pw1 || '', pw2: store.pw2 || '', pwS: store.pwS || '', level: 0, lastKey: performance.now() };
+const minLevel = () => sec.pw1 ? 0 : sec.pw2 ? 1 : 2;
+const raiseTo = l => (l < 2 && !sec.pw2) ? 2 : l;          /* go up to the highest unprotected level */
+sec.level = minLevel();
+/* level needed to change each setpoint / run each function */
+const SP_LEVEL = { cooldown: 1, crankTime: 2, cranks: 2, battLow: 2, oilWarn: 2, coolWarn: 2,
+                   oilSd: 3, coolSd: 3, overspeed: 3, smiHours: 3, smiDays: 3 };
+const ACT_LEVEL = { resetcnt: 3, smireset: 3 };
+const needFor = it => it.kind === 'sp' ? (SP_LEVEL[it.key] || 2) : it.kind === 'resetcnt' ? ACT_LEVEL.resetcnt :
+                      it.kind === 'secpw' ? it.need : 0;
+function denied(n) {
+  if (sec.level >= n) return false;
+  g.msg = `\u{1F512}${n}  LEVEL ${n} REQUIRED`; g.msgT = 3;
+  lessonLog(`Panel: blocked - needs security level ${n} (at level ${sec.level})`);
+  return true;
+}
+function l3Response(ch) {                                   /* the "dealer TC" algorithm */
+  let h = 0x2f6b9d31 >>> 0, out = '';
+  for (let r = 0; r < 16; r++) {
+    for (const c of ch) h = Math.imul(h ^ (c.charCodeAt(0) + r * 7), 0x01000193) >>> 0;
+    out += String(h % 10);
+  }
+  return out;
+}
+const SEC_MENU = { title: 'SECURITY', sec: true, items: [
+  { label: 'DROP TO MIN LEVEL', kind: 'secdrop' },
+  { label: 'ENTER LEVEL 1 OR 2', kind: 'secenter' },
+  { label: 'ENTER LEVEL 3', kind: 'secl3' },
+  { label: 'CHANGE LVL 1 PSWD', kind: 'secpw', which: 'pw1', need: 1, len: 4 },
+  { label: 'CHANGE LVL 2 PSWD', kind: 'secpw', which: 'pw2', need: 2, len: 4 },
+  { label: 'CHANGE SCADA PSWD', kind: 'secpw', which: 'pwS', need: 2, len: 8 } ] };
+
 /* ---------- menu tree (EMCP 4.3 Appendix A) ---------- */
 const NA = label => ({ label, kind: 'na' });
 const SP = (label, key) => ({ label, kind: 'sp', key });
@@ -638,7 +682,7 @@ const SCR = (label, scr) => ({ label, kind: 'scr', scr });
 const MAIN = { title: 'MAIN MENU', items: [
   SUB('VIEW', 'VIEW', [SCR('EVENT LOG', 'LOG'), SCR('GENSET OVERVIEW', 'GEN'), SCR('ENGINE OVERVIEW', 'ENG'), SCR('AC OVERVIEW', 'AC'), NA('I/O STATUS'), SCR('NETWORK STATUS', 'NET')]),
   SUB('CONTROL', 'CONTROL', [NA('VOLT/HZ CONTROL'), NA('IDLE/RATED'), NA('PROGRAM CYCLE TIMER'), NA('FUEL TRANSFER'), NA('ENGINE FUEL PRIMING')]),
-  SUB('CONFIGURE', 'CONFIGURE', [NA('SECURITY'), NA('INPUTS & OUTPUTS'),
+  SUB('CONFIGURE', 'CONFIGURE', [{ label: 'SECURITY', kind: 'sub', menu: SEC_MENU }, NA('INPUTS & OUTPUTS'),
     SUB('ALL SETPOINTS', 'ALL SETPOINTS', [
       SUB('CONTROL', 'CONTROL', [SUB('AUTOMATIC START/STOP', 'AUTOMATIC START/STOP', [SP('COOLDOWN DURATION', 'cooldown')]),
         NA('GENERATOR BREAKER CONTROL'), NA('FUEL TRANSFER'), NA('LOAD SHED CONDITIONS')]),
@@ -682,16 +726,27 @@ function menuSelect() {
   switch (it.kind) {
     case 'sub': ui.stack.push({ m: it.menu, sel: 0 }); break;
     case 'scr': go(it.scr, true); break;
-    case 'sp': startEdit(it.key); break;
+    case 'sp': if (!denied(needFor(it))) startEdit(it.key); break;
     case 'pres': g.psi = !g.psi; save(); break;
     case 'temp': g.fahrenheit = !g.fahrenheit; save(); break;
-    case 'resetcnt': resetCounters(g); save(); break;
+    case 'resetcnt': if (!denied(ACT_LEVEL.resetcnt)) { resetCounters(g); save(); g.msg = 'COUNTERS RESET'; g.msgT = 2; } break;
+    case 'secdrop': sec.level = minLevel(); g.msg = `NOW AT LEVEL ${sec.level}`; g.msgT = 2; lessonLog(`Panel: security dropped to level ${sec.level}`); break;
+    case 'secenter': ui.pw = { mode: 'enter', len: 4, d: Array(4).fill('-'), cur: 0 }; ui.scr = 'PWD'; break;
+    case 'secl3': {
+      let ch = '';
+      for (let i = 0; i < 16; i++) ch += String(Math.floor(Math.random() * 10));
+      ui.pw = { mode: 'l3', len: 16, d: Array(16).fill('-'), cur: 0, ch };
+      ui.scr = 'PWD';
+      lessonLog(`Panel: level 3 requested - phone-in number ${ch}`);
+      break;
+    }
+    case 'secpw': if (!denied(it.need)) { ui.pw = { mode: 'set', len: it.len, d: Array(it.len).fill('-'), cur: 0, which: it.which, label: it.label }; ui.scr = 'PWD'; } break;
     case 'lamptest': break;
     default: ui.na = it.label; go('NA', true);
   }
 }
 function back() {
-  if (ui.scr === 'EDIT') { ui.scr = 'MENU'; return; }
+  if (ui.scr === 'EDIT' || ui.scr === 'PWD') { ui.scr = 'MENU'; return; }
   if (ui.scr === 'DETAIL') { ui.scr = 'LOG'; return; }
   if (ui.scr === 'MENU') { if (ui.stack.length > 1) ui.stack.pop(); else go('AC', false); return; }
   if (ui.fromMenu && ui.stack.length) { ui.scr = 'MENU'; return; }
@@ -720,7 +775,7 @@ function onKey(k) {
   else if (s === 'ENG') { if (k === 'F1') go('AC', ui.fromMenu); if (k === 'F4' || k === 'DOWN') go('ENG2', ui.fromMenu); }
   else if (s === 'ENG2') { if (k === 'F1') go('AC', ui.fromMenu); if (k === 'F3' || k === 'UP') go('ENG', ui.fromMenu); }
   else if (s === 'SMI') {
-    if (k === 'OK') ui.confirm = { q: 'RESET SERVICE INTERVAL?', fn: () => { resetSmi(g); save(); lessonLog('Panel: service maintenance interval reset'); } };
+    if (k === 'OK' && !denied(ACT_LEVEL.smireset)) ui.confirm = { q: 'RESET SERVICE INTERVAL?', fn: () => { resetSmi(g); save(); lessonLog('Panel: service maintenance interval reset'); } };
   }
   else if (s === 'LOG') {
     const ev = sortedEvents(g);
@@ -732,6 +787,33 @@ function onKey(k) {
     if (k === 'UP') t.sel = (t.sel + n - 1) % n;
     if (k === 'DOWN') t.sel = (t.sel + 1) % n;
     if (k === 'OK') menuSelect();
+  } else if (s === 'PWD') {
+    const p = ui.pw, step = d => { const i = '-0123456789'.indexOf(p.d[p.cur]); p.d[p.cur] = '-0123456789'[(i + d + 11) % 11]; };
+    if (k === 'UP') step(1);
+    if (k === 'DOWN') step(-1);
+    if (k === 'LEFT' && p.cur > 0) p.cur--;
+    if (k === 'RIGHT' && p.cur < p.len - 1) p.cur++;
+    if (k === 'OK') {
+      const val = p.d.filter(c => c !== '-').join('');
+      if (p.mode === 'set') {
+        const off = val === '' || /^0+$/.test(val) && val.length === 1;
+        sec[p.which] = off ? '' : val; store[p.which] = sec[p.which]; save();
+        g.msg = off ? 'PASSWORD DISABLED' : 'PASSWORD SET'; g.msgT = 2;
+        lessonLog(`Panel: ${p.label} ${off ? 'disabled' : 'set'}`);
+        if (sec.level < minLevel()) sec.level = minLevel();
+        ui.scr = 'MENU';
+      } else if (p.mode === 'enter') {
+        if (sec.pw2 && val === sec.pw2) sec.level = raiseTo(2);
+        else if (sec.pw1 && val === sec.pw1) sec.level = raiseTo(1);
+        else { g.msg = 'INCORRECT PASSWORD'; g.msgT = 3; lessonLog('Panel: wrong level 1/2 password'); return; }
+        g.msg = `NOW AT LEVEL ${sec.level}`; g.msgT = 2; lessonLog(`Panel: security level ${sec.level}`);
+        ui.scr = 'MENU';
+      } else {
+        if (val.length === 16 && val === l3Response(p.ch)) {
+          sec.level = 3; g.msg = 'NOW AT LEVEL 3'; g.msgT = 2; lessonLog('Panel: level 3 granted'); ui.scr = 'MENU';
+        } else { g.msg = 'INCORRECT RESPONSE'; g.msgT = 3; lessonLog('Panel: wrong level 3 response'); }
+      }
+    }
   } else if (s === 'EDIT') {
     const e = ui.ed;
     if (k === 'UP') editDigit(1);
@@ -747,7 +829,7 @@ function onKey(k) {
 }
 
 /* key input: pointer, with hold detection */
-function press(k) { if (ui.pressed[k]) return; ui.pressed[k] = true; ui.pressT[k] = performance.now(); els[k] && els[k].classList.add('down'); audioInit(); keyClick(); onKey(k); render(); }
+function press(k) { if (ui.pressed[k]) return; sec.lastKey = performance.now(); ui.pressed[k] = true; ui.pressT[k] = performance.now(); els[k] && els[k].classList.add('down'); audioInit(); keyClick(); onKey(k); render(); }
 function release(k) { ui.pressed[k] = false; els[k] && els[k].classList.remove('down'); }
 panel.addEventListener('pointerdown', e => {
   const b = e.target.closest('.key'); if (!b) return;
@@ -849,15 +931,36 @@ function draw() {
       soft(); break;
     }
     case 'MENU': {
-      const t = top(); title(t.m.title);
+      const t = top(); title(t.m.sec ? `SECURITY - LEVEL ${sec.level}` : t.m.title);
       const t0 = t.sel < 7 ? 0 : t.sel - 6;
       rows(Array.from({ length: 7 }, (_, i) => {
         const it = t.m.items[t0 + i]; if (!it) return [];
         const r = it.kind === 'sp' ? fmtSp(g.sp.find(x => x.key === it.key), spVal(g, it.key)) : it.kind === 'pres' ? (g.psi ? 'psi' : 'kPa') :
-                  it.kind === 'temp' ? (g.fahrenheit ? 'F' : 'C') : it.kind === 'sub' ? '▶' : it.kind === 'lamptest' ? 'HOLD OK' : '';
+                  it.kind === 'temp' ? (g.fahrenheit ? 'F' : 'C') : it.kind === 'sub' ? '▶' : it.kind === 'lamptest' ? 'HOLD OK' :
+                  it.kind === 'secpw' ? (sec[it.which] ? 'SET' : 'OFF') : '';
         return [it.label, r];
       }));
-      hl = t.sel - t0; soft(); break;
+      hl = t.sel - t0;
+      const need = needFor(t.m.items[t.sel]);
+      soft('', '', '', need > sec.level ? `\u{1F512}${need}` : '');      /* padlock + level needed */
+      break;
+    }
+    case 'PWD': {
+      const p = ui.pw;
+      const ttl = p.mode === 'set' ? p.label : p.mode === 'l3' ? 'ENTER LEVEL 3' : 'ENTER LEVEL 1 OR 2';
+      title(ttl);
+      const dg = p.d.map((c, i) => `<span class="dig${i === p.cur ? ' cur' : ''}">${c}</span>` + (p.len === 16 && i % 4 === 3 && i < 15 ? '&nbsp;' : '')).join('');
+      if (p.mode === 'l3') {
+        const ch = p.ch.replace(/(\d{4})(?=\d)/g, '$1 ');
+        rows([['PHONE IN WITH:'], ['  ' + ch], ['ENTER RESPONSE:'], [''], [], ['\u25C0\u25B6 DIGIT   \u25B2\u25BC VALUE'], ['OK ENTER   ESC CANCEL']]);
+        if (rowEls[3].l.innerHTML !== dg) rowEls[3].l.innerHTML = dg;
+      } else {
+        rows([[p.mode === 'set' ? 'NEW PASSWORD (1-' + p.len + ' DIGITS)' : 'PASSWORD'], [''], [],
+              [p.mode === 'set' ? 'SINGLE 0 = NO PASSWORD' : `PRESENT LEVEL ${sec.level}`], [],
+              ['\u25C0\u25B6 DIGIT   \u25B2\u25BC VALUE'], ['OK ENTER   ESC CANCEL']]);
+        if (rowEls[1].l.innerHTML !== dg) rowEls[1].l.innerHTML = dg;
+      }
+      soft(); break;
     }
     case 'EDIT': {
       const e = ui.ed, sp = g.sp.find(x => x.key === e.key);
@@ -881,8 +984,8 @@ function draw() {
       title('SERVICE MAINT INTERVAL');
       const s = smiText();
       rows([['HOURS REMAINING', s.h], ['DAYS REMAINING', s.d], ['INTERVAL', `${spVal(g, 'smiHours')} h / ${spVal(g, 'smiDays')} d`],
-            ['STATUS', smiDue(g) ? 'SERVICE DUE' : 'OK'], [], ['LEVEL 3 PASSWORD REQUIRED'], ['OK = RESET   ESC = BACK']]);
-      soft(); break;
+            ['STATUS', smiDue(g) ? 'SERVICE DUE' : 'OK'], [], [sec.level >= 3 ? 'LEVEL 3 ACCESS: OK' : 'LEVEL 3 PASSWORD REQUIRED'], ['OK = RESET   ESC = BACK']]);
+      soft('', '', '', sec.level >= 3 ? '' : '\u{1F512}3'); break;
     }
     case 'INFO':
       title('SOFTWARE INFO');
@@ -1021,6 +1124,9 @@ function tick() {
   sim.canRec = has(sim.faults, FAULT.CAN_TERM) ? Math.min(255, sim.canRec + Math.floor(Math.random() * 9)) : Math.max(0, sim.canRec - 1);
 
   g.dayNow = today();
+  if (sec.level === 3 && performance.now() - sec.lastKey > 600000) {   /* 10 min without a key */
+    sec.level = minLevel(); lessonLog('Panel: level 3 timed out');
+  }
   const dtcs = ecuDtcs(sim.faults, v, DT);
   gcTick(g, DT, v, true, dtcs, sim.load);
   v = engineStep(eng, DT, sim.faults, g.loadPct, g.runRequest);
@@ -1078,11 +1184,11 @@ function refreshDrawer() {
   $('load').value = sim.load; $('loadOut').textContent = sim.load + '%';
   $('armState').textContent = sim.armed ? `Armed: ${faultNames(sim.armed.mask)} after ${sim.armed.after} s of running (engine has run ${Math.floor(sim.runTime)} s).` : 'Nothing armed.';
   { const s = smiText(); $('smiState').textContent = `Remaining: ${s.h}, ${s.d}.`; }
+  $('secState').textContent = `Panel at level ${sec.level}. Level 1 password ${sec.pw1 ? 'set' : 'off'}, level 2 ${sec.pw2 ? 'set' : 'off'}, SCADA ${sec.pwS ? 'set' : 'off'}.`;
   $('pinState').textContent = store.pin ? 'PIN set' : 'No PIN set';
   $('lessonLog').textContent = logLines.length ? logLines.slice().reverse().join('\n') : 'No events yet.';
 }
 function openDrawer() {
-  if (lockHash && unlocked === true && !store.pinOk) unlocked = false;
   refreshDrawer(); $('drawerSheet').classList.add('show');
   (unlocked ? $('closeDrawer') : $('unlockPin')).focus();
 }
@@ -1134,6 +1240,17 @@ $('armBtn').addEventListener('click', () => {
 $('smiNow').addEventListener('click', () => { g.smiResetH = eng.hours - spVal(g, 'smiHours'); save(); lessonLog('Service interval made due now'); refreshDrawer(); });
 $('smiSoon').addEventListener('click', () => { g.smiResetH = eng.hours - spVal(g, 'smiHours') + 1 / 60; save(); lessonLog('Service interval due after 1 min of running'); refreshDrawer(); });
 $('smiDays').addEventListener('click', () => { sim.dayOffset += 30; g.dayNow = today(); save(); lessonLog('Calendar advanced 30 days'); refreshDrawer(); });
+$('l3go').addEventListener('click', () => {
+  const ch = $('l3ch').value.replace(/\D/g, '');
+  if (ch.length !== 16) { $('l3out').textContent = 'The phone-in number has 16 digits.'; return; }
+  $('l3out').textContent = 'Response: ' + l3Response(ch).replace(/(\d{4})(?=\d)/g, '$1 ');
+  lessonLog('Instructor: level 3 response given');
+});
+$('l3now').addEventListener('click', () => { sec.level = 3; sec.lastKey = performance.now(); lessonLog('Instructor: granted level 3'); refreshDrawer(); });
+$('secClear').addEventListener('click', () => {
+  sec.pw1 = sec.pw2 = sec.pwS = ''; store.pw1 = store.pw2 = store.pwS = ''; save();
+  sec.level = minLevel(); lessonLog('Instructor: panel passwords cleared'); refreshDrawer();
+});
 $('copyLog').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(logLines.join('\n')); dmsg('Log copied.'); } catch (e) { dmsg('Copy not allowed here: select the log text instead.'); }
 });
