@@ -96,6 +96,7 @@ input[type=range]{width:100%;height:44px;accent-color:#5fd3f3}
 @keyframes gnudge{25%{transform:translateX(-4px)}75%{transform:translateX(4px)}}
 #tasksSheet{justify-content:center;align-items:center;padding:16px}
 .task{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-top:1px solid #2a2f36}
+.tcat{margin:14px 0 2px;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:#5fd3f3}
 .task .t{font-weight:600}.task .d{color:#8d97a3;font-size:13px}.task .tb2{display:flex;gap:6px;flex:none}
 @media(max-width:520px){.task{flex-direction:column;align-items:stretch}.task .tb2 .btn{flex:1}}
 @media(prefers-reduced-motion:reduce){.sw::after{transition:none}.lcd{transition:none}#gring{animation:none}#gring.nudge{animation:none}#gprog{transition:none}}
@@ -183,6 +184,7 @@ input[type=range]{width:100%;height:44px;accent-color:#5fd3f3}
       <tr><td>AC / ENGINE</td><td>Overview pages. PG DN / PG UP (or the arrows) for page 2.</td></tr>
       <tr><td>MENU</td><td>Main menu: View, Control, Configure, Software Info, Preferences.</td></tr>
       <tr><td>Control menu</td><td>MENU &gt; CONTROL: Volt/Hz (▲▼ volts, ◀▶ Hz), Idle/Rated, Program Cycle Timer (exercise run in AUTO), Fuel Transfer (▲ start, ▼ stop, OK auto), Engine Fuel Priming (engine stopped, panel in STOP).</td></tr>
+      <tr><td>Time/date</td><td>MENU &gt; CONFIGURE &gt; TIME/DATE sets the panel clock (level 1). It stamps events (event detail: LAST TIME), runs the cycle timer and the service calendar. Date and 12/24 h formats too.</td></tr>
       <tr><td>All setpoints</td><td>Every group works: auto start/stop, breaker, fuel transfer, load shed, engine and generator protection, events (horn), network, reduced power mode (display sleeps when stopped), kW relay, relay outputs (see VIEW &gt; I/O STATUS). List settings change with OK.</td></tr>
       <tr><td>Setpoints</td><td>Configure &gt; All Setpoints. Left/right picks a digit, up/down changes it, OK saves.</td></tr>
       <tr><td>Service interval</td><td>Configure &gt; Reset Counters &gt; Service Maintenance Interval shows hours and days left. OK resets it after a confirmation. The intervals are under All Setpoints &gt; Eng Monitor/Protection.</td></tr>
@@ -451,7 +453,7 @@ function allocEvent(g) {
 function raise(g, e) {
   g.hornOff = false; g.hornT = 0;                    /* a new event sounds the horn again */
   e.status = EVS.PRESENT; e.acked = false; e.count = (e.count || 0) + 1;
-  e.lastH = g.v.hours; e.seq = ++g.seq;
+  e.lastH = g.v.hours; e.lastT = g.timeMs || 0; e.seq = ++g.seq;   /* engine hours and panel clock */
 }
 
 function occurCode(g, code) {
@@ -723,7 +725,13 @@ if (typeof store.smiH === 'number') g.smiResetH = store.smiH;
 
 /* ---------- trainer inputs (instructor) ---------- */
 const sim = { faults: 0, load: 0, armed: null, runTime: 0, canRec: 0, dayOffset: store.dayOff | 0 };
-const today = () => Math.floor((Date.now() - new Date().getTimezoneOffset() * 60000) / 86400000) + sim.dayOffset;
+/* panel real-time clock: the computer's clock plus the offset set on TIME/DATE */
+const panelNow = () => new Date(Date.now() + (store.clkOfs || 0));
+const today = () => { const d = panelNow(); return Math.floor((d.getTime() - d.getTimezoneOffset() * 60000) / 86400000) + sim.dayOffset; };
+const p2 = n => String(n).padStart(2, '0');
+function fmtTime(d) { if (store.t12) { const h = d.getHours() % 12 || 12; return `${p2(h)}:${p2(d.getMinutes())} ${d.getHours() < 12 ? 'AM' : 'PM'}`; } return `${p2(d.getHours())}:${p2(d.getMinutes())}`; }
+function fmtDate(d) { const a = [p2(d.getMonth() + 1), p2(d.getDate())]; if (store.dmy) a.reverse(); return `${a[0]}/${a[1]}/${d.getFullYear()}`; }
+const fmtDT = ms => { if (!ms) return '--'; const d = new Date(ms); return fmtDate(d).replace(/\/(\d\d)(\d\d)$/, '/$2') + ' ' + fmtTime(d); };
 g.dayNow = today(); g.smiResetDay = typeof store.smiDay === 'number' ? store.smiDay : g.dayNow;
 
 /* ---------- panel elements and layouts ---------- */
@@ -876,7 +884,7 @@ const MAIN = { title: 'MAIN MENU', items: [
       IO_MENU]),
     SCR('ENGINE OPERATING HOURS', 'HOURS'),
     SUB('RESET COUNTERS', 'RESET COUNTERS', [{ label: 'RESET CRANK/START COUNTERS', kind: 'resetcnt' }, SCR('SERVICE MAINTENANCE INTERVAL', 'SMI')]),
-    NA('TIME/DATE')]),
+    SCR('TIME/DATE', 'TIME')]),
   SCR('SOFTWARE INFO', 'INFO'),
   SUB('PREFERENCES', 'PREFERENCES', [NA('CONTRAST'), { label: 'PRESSURE', kind: 'pres' }, { label: 'TEMPERATURE', kind: 'temp' }, NA('VOLUME'), { label: 'LAMP TEST', kind: 'lamptest' }, NA('LANGUAGE')])
 ] };
@@ -935,6 +943,7 @@ function menuSelect() {
 }
 function back() {
   if (ui.scr === 'EDIT') { ui.scr = ui.edBack || 'MENU'; return; }
+  if (ui.scr === 'DTEDIT') { ui.scr = 'TIME'; return; }
   if (ui.scr === 'PWD') { ui.scr = 'MENU'; return; }
   if (ui.scr === 'DETAIL') { ui.scr = 'LOG'; return; }
   if (ui.scr === 'MENU') { if (ui.stack.length > 1) ui.stack.pop(); else go('AC', false); return; }
@@ -963,6 +972,41 @@ function onKey(k) {
   else if (s === 'GEN') { if (k === 'F1') go('ENG', ui.fromMenu); if (k === 'F3' || k === 'UP') go('AC', ui.fromMenu); }
   else if (s === 'ENG') { if (k === 'F1') go('AC', ui.fromMenu); if (k === 'F4' || k === 'DOWN') go('ENG2', ui.fromMenu); }
   else if (s === 'ENG2') { if (k === 'F1') go('AC', ui.fromMenu); if (k === 'F3' || k === 'UP') go('ENG', ui.fromMenu); }
+  else if (s === 'TIME') {
+    if (k === 'UP') ui.sel = (ui.sel + 3) % 4;
+    if (k === 'DOWN') ui.sel = (ui.sel + 1) % 4;
+    if (k === 'OK' && !denied(1)) {
+      const d = panelNow();
+      if (ui.sel === 0) { ui.dt = { kind: 'time', d: (p2(d.getHours()) + p2(d.getMinutes())).split(''), cur: 0 }; ui.scr = 'DTEDIT'; }
+      if (ui.sel === 1) { const md = [p2(d.getMonth() + 1), p2(d.getDate())]; if (store.dmy) md.reverse();
+        ui.dt = { kind: 'date', d: (md.join('') + d.getFullYear()).split(''), cur: 0 }; ui.scr = 'DTEDIT'; }
+      if (ui.sel === 2) { store.dmy = !store.dmy; save(); lessonLog(`Panel: date format ${store.dmy ? 'DD/MM/YYYY' : 'MM/DD/YYYY'}`); }
+      if (ui.sel === 3) { store.t12 = !store.t12; save(); lessonLog(`Panel: time format ${store.t12 ? '12' : '24'} hour`); }
+    }
+  }
+  else if (s === 'DTEDIT') {
+    const e = ui.dt;
+    if (k === 'UP' || k === 'DOWN') e.d[e.cur] = String((+e.d[e.cur] + (k === 'UP' ? 1 : 9)) % 10);
+    if (k === 'LEFT' && e.cur > 0) e.cur--;
+    if (k === 'RIGHT' && e.cur < e.d.length - 1) e.cur++;
+    if (k === 'OK') {
+      const n = e.d.join(''), now = panelNow(); let tgt = null;
+      if (e.kind === 'time') {
+        const h = +n.slice(0, 2), m = +n.slice(2);
+        if (h < 24 && m < 60) { tgt = new Date(now); tgt.setHours(h, m, 0, 0); }
+      } else {
+        let mo = +n.slice(0, 2), dd = +n.slice(2, 4); const y = +n.slice(4); if (store.dmy) [mo, dd] = [dd, mo];
+        const c = new Date(y, mo - 1, dd, now.getHours(), now.getMinutes(), now.getSeconds());
+        if (y >= 2000 && y <= 2099 && c.getMonth() === mo - 1 && c.getDate() === dd) tgt = c;
+      }
+      if (!tgt) { g.msg = e.kind === 'time' ? 'INVALID TIME' : 'INVALID DATE'; g.msgT = 3; }
+      else {
+        store.clkOfs = tgt.getTime() - Date.now(); save(); g.dayNow = today();
+        g.msg = e.kind === 'time' ? 'TIME SET' : 'DATE SET'; g.msgT = 2; ui.scr = 'TIME';
+        lessonLog(`Panel: ${e.kind} set to ${e.kind === 'time' ? fmtTime(tgt) : fmtDate(tgt)}`);
+      }
+    }
+  }
   else if (s === 'VHZ') {
     const v0 = g.vSet, h0 = g.hzSet10;
     if (k === 'UP') g.vSet = Math.min(528, g.vSet + 2);
@@ -1160,7 +1204,7 @@ function draw() {
       if (!e || !e.name) { ui.scr = 'LOG'; return draw(); }
       rows([[e.name], ['TYPE', e.type === EVT.SHUTDOWN ? 'SHUTDOWN' : 'WARNING'], ['STATUS', STATUS_NAMES[e.status]],
             e.code ? ['SOURCE', 'GENSET CONTROL'] : ['ECU CODE', `SPN ${e.spn} FMI ${e.fmi}`],
-            ['OCCURRENCES', String(e.count)], ['FIRST (ENG HRS)', e.firstH.toFixed(1) + ' h'], ['LAST (ENG HRS)', e.lastH.toFixed(1) + ' h']]);
+            ['OCCURRENCES', String(e.count)], ['FIRST / LAST (HRS)', `${e.firstH.toFixed(1)} / ${e.lastH.toFixed(1)}`], ['LAST TIME', fmtDT(e.lastT)]]);
       soft(); break;
     }
     case 'MENU': {
@@ -1221,6 +1265,24 @@ function draw() {
             ['FUEL PUMP OUTPUT', g.pump ? 'ON' : 'OFF']]);
       soft(); break;
     }
+    case 'TIME': {
+      title('TIME/DATE');
+      if (ui.sel == null) ui.sel = 0;
+      const d = panelNow();
+      rows([['TIME', fmtTime(d)], ['DATE', fmtDate(d)], ['DATE FORMAT', store.dmy ? 'DD/MM/YYYY' : 'MM/DD/YYYY'], ['TIME FORMAT', store.t12 ? '12 HOUR' : '24 HOUR'],
+            ['DAY', ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'][d.getDay()]], ['▲▼ SELECT   OK = CHANGE'], ['ESC = BACK']]);
+      hl = ui.sel; soft('', '', '', sec.level >= 1 ? '' : '\u{1F512}1'); break;
+    }
+    case 'DTEDIT': {
+      const e = ui.dt, isT = e.kind === 'time';
+      title(isT ? 'SET TIME' : 'SET DATE');
+      rows([[isT ? 'TIME (24 HOUR)' : 'DATE'], ['PRESENT', isT ? fmtTime(panelNow()) : fmtDate(panelNow())], [], ['NEW', ''],
+            [isT ? 'HH:MM' : (store.dmy ? 'DD/MM/YYYY' : 'MM/DD/YYYY')], ['◀▶ DIGIT   ▲▼ VALUE'], ['OK SAVE   ESC CANCEL']]);
+      const sep = isT ? { 1: ':' } : { 1: '/', 3: '/' };
+      const html = e.d.map((c, i) => `<span class="dig${i === e.cur ? ' cur' : ''}">${c}</span>` + (sep[i] || '')).join('');
+      if (rowEls[3].v.innerHTML !== html) rowEls[3].v.innerHTML = html;
+      soft(); break;
+    }
     case 'VHZ':
       title('VOLT/HZ CONTROL');
       rows([['GEN VOLTAGE (L-L)', val(ok, v.vll + ' V')], ['DESIRED VOLTAGE', g.vSet + ' V'], ['GEN FREQUENCY', val(ok, v.hz.toFixed(1) + ' Hz')],
@@ -1239,7 +1301,7 @@ function draw() {
       const S = key => g.sp.find(x => x.key === key), c = g.clock;
       rows([['ENABLED', fmtSp(S('pctEn'), S('pctEn').value)], ['DAY', DAY_NAMES[S('pctDay').value]], ['START TIME', fmtSp(S('pctStart'), S('pctStart').value)],
             ['DURATION', S('pctDur').value + ' min'], ['OUTPUT', 'START (IN AUTO)'],
-            [`NOW ${DAY_NAMES[c.dow + 1]} ${String(Math.floor(c.min / 60)).padStart(2, '0')}:${String(c.min % 60).padStart(2, '0')}`, g.pctActive ? 'ACTIVE' : 'INACTIVE'],
+            [`NOW ${DAY_NAMES[c.dow + 1]} ${fmtTime(panelNow())}`, g.pctActive ? 'ACTIVE' : 'INACTIVE'],
             ['▲▼ SELECT   OK = CHANGE']]);
       hl = ui.sel; soft('', '', '', sec.level >= 2 ? '' : '\u{1F512}2'); break;
     }
@@ -1406,7 +1468,7 @@ function tick() {
   if (sec.level === 3 && performance.now() - sec.lastKey > 600000) {   /* 10 min without a key */
     sec.level = minLevel(); lessonLog('Panel: level 3 timed out');
   }
-  { const d = new Date(); g.clock = { dow: d.getDay(), min: d.getHours() * 60 + d.getMinutes() }; }
+  { const d = panelNow(); g.clock = { dow: d.getDay(), min: d.getHours() * 60 + d.getMinutes() }; g.timeMs = d.getTime(); }
   g.pumpFail = has(sim.faults, FAULT.FUEL_PUMP);
   eng.target = g.idle ? IDLE : g.hzSet10 * 3; eng.vSet = g.vSet;           /* Control menu: idle/rated, desired Hz and volts */
   if (g.primeDone) {
@@ -1788,6 +1850,82 @@ const TASKS = [
       { wait: () => g.v.vll < 490, timeout: 6000, say: 'Voltage back to normal: the warning goes INACTIVE.' },
       { run() { setSp('ovWarn', old); lessonLog(`Guide: over voltage warning set back to ${old} %`); }, ms: 1500, say: `Setting the warning back to ${old} %…` },
       { read: 1, say: 'Done. Check the event log: GEN OVER VOLTAGE WARNING.' } ]; } },
+  { id: 'time', t: 'Set the panel date and time', d: 'Configure > Time/Date. Events, cycle timer and service calendar use it. Level 1.', steps: () => {
+    const rt = () => { const d = new Date(); return p2(d.getHours()) + p2(d.getMinutes()); };
+    const rd = () => { const d = new Date(), md = [p2(d.getMonth() + 1), p2(d.getDate())]; if (store.dmy) md.reverse(); return md.join('') + d.getFullYear(); };
+    return [...PREP.idle(), ...PREP.level(1),
+      { run() { store.clkOfs = (-3 * 86400 - 1 * 3600 - 7 * 60) * 1000; save(); g.dayNow = today(); lessonLog('Guide: panel clock set wrong (as after a battery change)'); }, ms: 1500, say: 'The panel clock is wrong (as after a controller battery change)…' },
+      ...nav('CONFIGURE', 'TIME/DATE'),
+      { read: 1, say: () => `Panel shows ${fmtTime(panelNow())} ${fmtDate(panelNow())}. The real time is ${fmtTime(new Date())} ${fmtDate(new Date())}.` },
+      { key: 'OK', say: 'TIME is highlighted: press OK to edit it.' },
+      { digits: 'dt', target: rt, say: () => `Enter the real time ${rt().slice(0, 2)}:${rt().slice(2)} (24 hour): ◀ ▶ digit, ▲ ▼ value.` },
+      { key: 'OK', say: 'Press OK to save the time.' },
+      { key: 'DOWN', say: 'Press ▼ to DATE.' },
+      { key: 'OK', say: 'Press OK to edit the date.' },
+      { digits: 'dt', target: rd, say: () => `Enter today’s date ${fmtDate(new Date())}: ◀ ▶ digit, ▲ ▼ value.` },
+      { key: 'OK', say: 'Press OK to save the date.' },
+      { read: 1, say: 'Done. A wrong clock gives wrong event times, misses cycle timer runs and throws off the service days.' } ]; } },
+
+  { id: 'delay', t: 'Set an AUTO start delay', d: 'All Setpoints > Control > Automatic Start/Stop. Level 2.', steps: () => {
+    const old = spv('startDelay');
+    return [...PREP.stopped(), ...PREP.level(2),
+      ...nav('CONFIGURE', 'ALL SETPOINTS', 'CONTROL', 'AUTOMATIC START/STOP', 'ENGINE START DELAY'),
+      { digits: 'ed', target: () => '010', say: 'Set 10 s: ◀ ▶ digit, ▲ ▼ value.' },
+      { key: 'OK', say: 'Press OK to save.' },
+      { key: 'AUTO', say: 'Press AUTO.' },
+      { key: 'CONTROL', say: 'Press CONTROL to watch the control status.' },
+      { run() { g.remoteStart = true; lessonLog('Guide: remote start ON'); refreshDrawer(); }, ms: 1200, say: 'The transfer switch closes the remote start contact…' },
+      { wait: () => g.state === CS.STARTING || g.state === CS.RUNNING, timeout: 20000, say: () => g.startDelayT > 0 ? `START DELAY: cranking in ${Math.ceil(spVal(g, 'startDelay') - g.startDelayT)} s.` : 'Waiting…' },
+      { wait: () => g.state === CS.RUNNING, timeout: 45000, say: 'Now it cranks and starts.' },
+      { run() { g.remoteStart = false; setSp('startDelay', old); lessonLog(`Guide: remote start OFF, start delay back to ${old} s`); refreshDrawer(); }, ms: 1500, say: `Remote start off; start delay set back to ${old} s.` },
+      { read: 1, say: 'Done. A start delay rides through short utility blips without starting the engine.' } ]; } },
+
+  { id: 'shed', t: 'Set up load shed on a relay output', d: 'Load shed level, relay output 2, check I/O status. Level 2.', steps: () => {
+    const old = { en: spv('lsEn'), kw: spv('lsKw'), r2: spv('relay2'), load: sim.load };
+    return [...PREP.running(), ...PREP.level(2),
+      { run() { setSp('lsEn', 0); setSp('relay2', 4); sim.load = 0; }, ms: 10, prep: true },
+      ...nav('CONFIGURE', 'ALL SETPOINTS', 'CONTROL', 'LOAD SHED CONDITIONS', 'LOAD SHED ENABLE'),
+      { read: 1, say: 'OK switched LOAD SHED ENABLE to YES.' },
+      { key: 'DOWN', say: 'Press ▼ to KW LEVEL.' },
+      { key: 'OK', say: 'Press OK to edit it.' },
+      { digits: 'ed', target: () => '060', say: 'Set 60 % of rated kW: ◀ ▶ digit, ▲ ▼ value.' },
+      { key: 'OK', say: 'Press OK to save.' },
+      ...nav('CONFIGURE', 'ALL SETPOINTS', 'INPUTS & OUTPUTS', 'RELAY OUTPUT 2'),
+      { read: 1, say: 'OK stepped RELAY OUTPUT 2 to LOAD SHED.' },
+      { run() { sim.load = 75; $('load').value = 75; lessonLog('Guide: load raised to 75 %'); refreshDrawer(); }, ms: 1200, say: 'The building load climbs to 75 %…' },
+      { wait: () => g.events.some(e => e.code === 'LOAD_SHED' && e.status === EVS.PRESENT), timeout: 20000, say: 'Above 60 % for the delay (5 s), the panel commands load shed…' },
+      ...nav('VIEW', 'I/O STATUS'),
+      { read: 1, say: 'RELAY 2 LOAD SHED is ON: it would open the contactor feeding non-essential loads.' },
+      { run() { sim.load = old.load; setSp('lsEn', old.en); setSp('lsKw', old.kw); setSp('relay2', old.r2); lessonLog('Guide: load and load shed settings put back'); refreshDrawer(); }, ms: 1500, say: 'Putting the load and settings back…' },
+      { read: 1, say: 'Done. Load shed keeps the genset from overloading when it carries the whole building.' } ]; } },
+
+  { id: 'ecm', t: 'Troubleshoot an ECM data link failure', d: 'J1939 lost: read the event, check network status, repair.', steps: () => [
+    ...PREP.running(),
+    { run() { sim.faults |= 1 << FAULT.ECU_OFFLINE; lessonLog('Guide: ECM data link lost'); refreshDrawer(); }, ms: 1200, say: 'A CAN wire breaks at the engine ECM…' },
+    { wait: () => g.amber !== LAMP.OFF, timeout: 15000, say: 'No engine data: values change to ****, then the warning comes in.' },
+    { key: 'ACK', say: 'Press ACK to silence the horn.' },
+    { key: 'ENGINE', say: 'Press ENGINE: no oil pressure, temperature or speed data.' },
+    { read: 1, say: 'The engine still runs; only the panel lost its data.' },
+    ...nav('VIEW', 'NETWORK STATUS'),
+    { read: 1, say: 'ENGINE ECM: NO DATA, 0 frames/s. Check ECM power, connector, CAN-H/CAN-L, and 60 Ω across the bus (two 120 Ω terminators).' },
+    { run() { sim.faults &= ~(1 << FAULT.ECU_OFFLINE); lessonLog('Guide: data link repaired'); refreshDrawer(); }, ms: 2000, say: 'Repair the wiring (the instructor clears the fault)…' },
+    { wait: () => g.dataOk, timeout: 5000, say: 'ENGINE ECM: COMMUNICATING again.' },
+    { key: 'LOG', say: 'Press LOG: the warning is now INAC (inactive).' },
+    { read: 1, say: 'Done. Warnings clear themselves once the condition is gone; the log keeps the record.' } ] },
+
+  { id: 'pump', t: 'Diagnose a failed fuel transfer pump', d: 'Low fuel warning with the pump running: find the cause.', steps: () => {
+    const oldLoad = sim.load;
+    return [...PREP.running(),
+      { run() { g.fuel = 21; g.fuelMan = 0; g.pumpAuto = true; sim.load = 80; sim.faults |= 1 << FAULT.FUEL_PUMP; lessonLog('Guide: fuel transfer pump failed (no flow), load 80 %'); refreshDrawer(); }, ms: 1500, say: 'Running at 80 % load. Unknown to the operator, the transfer pump has failed…' },
+      ...nav('CONTROL', 'FUEL TRANSFER'),
+      { read: 1, say: 'The pump shows ON, but the day tank level keeps falling: no flow.' },
+      { wait: () => g.amber !== LAMP.OFF, timeout: 40000, say: () => `Day tank ${Math.round(g.fuel)} %, falling… the low fuel warning is at ${spVal(g, 'fuelWarn')} %.` },
+      { key: 'ACK', say: 'Press ACK to silence the horn.' },
+      { read: 1, say: 'Check: main tank level, supply valve, strainer, pump motor/coupling, pump breaker.' },
+      { run() { sim.faults &= ~(1 << FAULT.FUEL_PUMP); lessonLog('Guide: transfer pump repaired'); refreshDrawer(); }, ms: 2000, say: 'Repair the pump (the instructor clears the fault)…' },
+      { wait: () => g.fuel > 30, timeout: 30000, say: () => `Level rising: ${Math.round(g.fuel)} %.` },
+      { run() { sim.load = oldLoad; refreshDrawer(); }, ms: 10, prep: true },
+      { read: 1, say: 'Done. The pump stops at the OFF level (85 %). Left alone, a low fuel shutdown follows at 5 %.' } ]; } },
   { id: 'l3', t: 'Get security level 3 (phone-in)', d: 'Read the 16-digit number to the dealer, enter the response.', steps: () => [
     ...PREP.idle(), { run() { sec.level = minLevel(); }, ms: 10, prep: true },
     ...nav('CONFIGURE', 'SECURITY', 'ENTER LEVEL 3'),
@@ -1876,6 +2014,7 @@ function nextStep() {
 /* next key to get the digits on screen to the target (shortest way round) */
 function digState(kind) {
   if (kind === 'ed') { const e = ui.ed; return e && ui.scr === 'EDIT' ? { A: '0123456789', d: String(e.val).padStart(e.nd, '0').split(''), cur: e.cur } : null; }
+  if (kind === 'dt') { const e = ui.dt; return e && ui.scr === 'DTEDIT' ? { A: '0123456789', d: e.d.slice(), cur: e.cur } : null; }
   const p = ui.pw; return p && ui.scr === 'PWD' ? { A: '-0123456789', d: p.d.slice(), cur: p.cur } : null;
 }
 function digKey(s) {
@@ -1959,7 +2098,12 @@ $('guideBar').addEventListener('click', e => {
   else if (a === 'try' || a === 'watch') startGuide(id, a);
   else if (a === 'list') { stopGuide(true); openTasks(); }
 });
-$('taskList').innerHTML = TASKS.map(t => `<div class="task"><div class="tt"><div class="t">${esc(t.t)}</div><div class="d">${esc(t.d)}</div></div>` +
+const TASK_CAT = { start: 0, stop: 0, auto: 0, idle: 0, vhz: 0, fuel: 0, lamp: 0, net: 0,
+                   oil: 1, ecm: 1, pump: 1, prime: 1, ov: 1,
+                   cool: 2, units: 2, time: 2, delay: 2, pct: 2, shed: 2, l3: 2, smi: 2 };
+const CAT_NAMES = ['Operate the genset', 'Alarms and troubleshooting', 'Configure the panel'];
+TASKS.sort((a, b) => (TASK_CAT[a.id] ?? 3) - (TASK_CAT[b.id] ?? 3));
+$('taskList').innerHTML = TASKS.map((t, i) => (i === 0 || TASK_CAT[t.id] !== TASK_CAT[TASKS[i - 1].id] ? `<h3 class="tcat">${CAT_NAMES[TASK_CAT[t.id]] || 'More'}</h3>` : '') + `<div class="task"><div class="tt"><div class="t">${esc(t.t)}</div><div class="d">${esc(t.d)}</div></div>` +
   `<div class="tb2"><button class="btn" data-w="${t.id}" aria-label="Watch: ${esc(t.t)}">▶ Watch</button><button class="btn primary" data-y="${t.id}" aria-label="Try it: ${esc(t.t)}">Try it</button></div></div>`).join('');
 $('taskList').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
