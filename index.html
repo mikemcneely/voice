@@ -39,6 +39,7 @@ body{font:16px/1.3 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:va
 /* display window */
 .lcd{background:var(--lcd);border:calc(var(--u)*2px) solid #0a0a0a;border-radius:calc(var(--u)*4px);color:var(--ink);display:grid;grid-template-rows:1.15fr repeat(7,1fr) 1.05fr;font-size:calc(var(--u)*12.4px);font-variant-numeric:tabular-nums;overflow:hidden;transition:background .1s}
 .lcd.test{background:var(--ink)}
+.lcd.sleep{filter:brightness(.25)}#panel.sleep .annbox{filter:brightness(.4)}
 .lcd .tb{background:var(--lcdbar);display:flex;justify-content:space-between;align-items:center;padding:0 .45em;font-weight:700;cursor:pointer;white-space:nowrap;overflow:hidden}
 .lcd .row{display:flex;align-items:center;gap:.5em;padding:0 .45em;white-space:nowrap;overflow:hidden}
 .lcd .row.hl{background:var(--ink);color:var(--lcd)}
@@ -182,6 +183,7 @@ input[type=range]{width:100%;height:44px;accent-color:#5fd3f3}
       <tr><td>AC / ENGINE</td><td>Overview pages. PG DN / PG UP (or the arrows) for page 2.</td></tr>
       <tr><td>MENU</td><td>Main menu: View, Control, Configure, Software Info, Preferences.</td></tr>
       <tr><td>Control menu</td><td>MENU &gt; CONTROL: Volt/Hz (▲▼ volts, ◀▶ Hz), Idle/Rated, Program Cycle Timer (exercise run in AUTO), Fuel Transfer (▲ start, ▼ stop, OK auto), Engine Fuel Priming (engine stopped, panel in STOP).</td></tr>
+      <tr><td>All setpoints</td><td>Every group works: auto start/stop, breaker, fuel transfer, load shed, engine and generator protection, events (horn), network, reduced power mode (display sleeps when stopped), kW relay, relay outputs (see VIEW &gt; I/O STATUS). List settings change with OK.</td></tr>
       <tr><td>Setpoints</td><td>Configure &gt; All Setpoints. Left/right picks a digit, up/down changes it, OK saves.</td></tr>
       <tr><td>Service interval</td><td>Configure &gt; Reset Counters &gt; Service Maintenance Interval shows hours and days left. OK resets it after a confirmation. The intervals are under All Setpoints &gt; Eng Monitor/Protection.</td></tr>
       <tr><td>Security</td><td>Configure &gt; Security: levels 0-3. Level 1/2 passwords are optional (single 0 = off). Level 3 is a phone-in code: the instructor gives the response. A padlock with a number means that level is needed.</td></tr>
@@ -212,7 +214,7 @@ const has = (m, bit) => ((m >>> bit) & 1) === 1;
 
 /* ---------------- engine + generator (genset mode) ---------------- */
 const IDLE = 650, RATED_RPM = 1800, CRANK_RPM = 150, FIRE_AFTER = 2.5;
-const RATED_KW = 200, RATED_V = 480, PF_LOAD = 0.85;
+const RATED_KW = 200, RATED_V = 480, PF_LOAD = 0.85, RATED_A = 283;   /* 235 kVA at 480 V */
 
 function makeEngine(hours) {
   return { state: ENG.STOPPED, rpm: 0, coolant: 20, battery: 12.6, crankT: 0, hours: hours || 1234.5, lastLoad: 0 };
@@ -332,6 +334,18 @@ const EV_DEFS = {
   ECM_LINK:       { name: 'ENGINE ECM DATA LINK FAIL',   type: EVT.WARNING,  delay: 3 },
   LOW_FUEL_WARN:  { name: 'LOW FUEL LEVEL WARNING',      type: EVT.WARNING,  delay: 2 },
   LOW_FUEL_SD:    { name: 'LOW FUEL LEVEL SHUTDOWN',     type: EVT.SHUTDOWN, delay: 2 },
+  LOW_COOL_WARN:  { name: 'LOW COOLANT TEMP WARNING',    type: EVT.WARNING,  delay: 10 },
+  GEN_OV_WARN:    { name: 'GEN OVER VOLTAGE WARNING',    type: EVT.WARNING,  delay: 3 },
+  GEN_OV_SD:      { name: 'GEN OVER VOLTAGE SHUTDOWN',   type: EVT.SHUTDOWN, delay: 2 },
+  GEN_UV_WARN:    { name: 'GEN UNDER VOLTAGE WARNING',   type: EVT.WARNING,  delay: 3 },
+  GEN_UV_SD:      { name: 'GEN UNDER VOLTAGE SHUTDOWN',  type: EVT.SHUTDOWN, delay: 3 },
+  GEN_OF_WARN:    { name: 'GEN OVER FREQUENCY WARNING',  type: EVT.WARNING,  delay: 3 },
+  GEN_OF_SD:      { name: 'GEN OVER FREQUENCY SHUTDOWN', type: EVT.SHUTDOWN, delay: 2 },
+  GEN_UF_WARN:    { name: 'GEN UNDER FREQUENCY WARNING', type: EVT.WARNING,  delay: 3 },
+  GEN_UF_SD:      { name: 'GEN UNDER FREQ SHUTDOWN',     type: EVT.SHUTDOWN, delay: 3 },
+  GEN_OC_WARN:    { name: 'GEN OVERCURRENT WARNING',     type: EVT.WARNING,  delay: 5 },
+  GEN_OL_WARN:    { name: 'GEN OVERLOAD (KW) WARNING',   type: EVT.WARNING,  delay: 5 },
+  LOAD_SHED:      { name: 'LOAD SHED COMMAND',           type: EVT.WARNING,  delay: 5, noLamp: true },
   // EMCP: no lamp by default; cannot be reset while PRESENT - reset the service timer instead
   SMI_WARN:       { name: 'SERVICE MAINT INTERVAL WARNING', type: EVT.WARNING, delay: 0, noLamp: true }
 };
@@ -355,11 +369,43 @@ const SP_DEFAULTS = [
   { key: 'fuelOff',   name: 'FUEL PUMP OFF LEVEL',      unit: '%',   value: 85,   min: 0,    max: 100,  dec: 0 },
   { key: 'fuelWarn',  name: 'LOW FUEL LEVEL WARNING',   unit: '%',   value: 15,   min: 0,    max: 100,  dec: 0 },
   { key: 'fuelSd',    name: 'LOW FUEL LEVEL SHUTDOWN',  unit: '%',   value: 5,    min: 0,    max: 100,  dec: 0 },
-  { key: 'pctEn',     name: 'PCT 1 ENABLED',            unit: '',    value: 0,    min: 0,    max: 1,    dec: 0 },
-  { key: 'pctDay',    name: 'PCT 1 DAY',                unit: '',    value: 0,    min: 0,    max: 7,    dec: 0 },
+  { key: 'pctEn',     name: 'PCT 1 ENABLED',            unit: '',    value: 0,    min: 0,    max: 1,    dec: 0, opts: ['NO', 'YES'] },
+  { key: 'pctDay',    name: 'PCT 1 DAY',                unit: '',    value: 0,    min: 0,    max: 7,    dec: 0, opts: ['EVERY DAY', 'SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'] },
   { key: 'pctStart',  name: 'PCT 1 START TIME (HHMM)',  unit: '',    value: 1000, min: 0,    max: 2359, dec: 0 },
-  { key: 'pctDur',    name: 'PCT 1 DURATION',           unit: 'min', value: 30,   min: 1,    max: 999,  dec: 0 }
+  { key: 'pctDur',    name: 'PCT 1 DURATION',           unit: 'min', value: 30,   min: 1,    max: 999,  dec: 0 },
+  /* All Setpoints groups */
+  { key: 'startDelay', name: 'ENGINE START DELAY',      unit: 's',   value: 0,    min: 0,    max: 300,  dec: 0 },
+  { key: 'bkrDelay',  name: 'BREAKER CLOSE DELAY',      unit: 's',   value: 3,    min: 0,    max: 60,   dec: 0 },
+  { key: 'lsEn',      name: 'LOAD SHED ENABLE',         unit: '',    value: 0,    min: 0,    max: 1,    dec: 0, opts: ['NO', 'YES'] },
+  { key: 'lsKw',      name: 'LOAD SHED KW LEVEL',       unit: '%',   value: 90,   min: 10,   max: 150,  dec: 0 },
+  { key: 'lsDelay',   name: 'LOAD SHED DELAY',          unit: 's',   value: 5,    min: 0,    max: 120,  dec: 0 },
+  { key: 'lowCoolWarn', name: 'LOW COOLANT TEMP WARN',  unit: 'C',   value: 10,   min: 0,    max: 50,   dec: 0 },
+  { key: 'hornWarn',  name: 'HORN ON WARNINGS',         unit: '',    value: 1,    min: 0,    max: 1,    dec: 0, opts: ['NO', 'YES'] },
+  { key: 'hornTime',  name: 'HORN TIMEOUT (0 = NONE)',  unit: 'min', value: 0,    min: 0,    max: 60,   dec: 0 },
+  { key: 'ovWarn',    name: 'GEN OVER VOLTAGE WARN',    unit: '%',   value: 106,  min: 100,  max: 130,  dec: 0 },
+  { key: 'ovSd',      name: 'GEN OVER VOLTAGE SHUTDN',  unit: '%',   value: 112,  min: 100,  max: 130,  dec: 0 },
+  { key: 'uvWarn',    name: 'GEN UNDER VOLTAGE WARN',   unit: '%',   value: 90,   min: 50,   max: 100,  dec: 0 },
+  { key: 'uvSd',      name: 'GEN UNDER VOLTAGE SHUTDN', unit: '%',   value: 80,   min: 50,   max: 100,  dec: 0 },
+  { key: 'ofWarn',    name: 'GEN OVER FREQ WARNING',    unit: '%',   value: 106,  min: 100,  max: 130,  dec: 0 },
+  { key: 'ofSd',      name: 'GEN OVER FREQ SHUTDOWN',   unit: '%',   value: 110,  min: 100,  max: 130,  dec: 0 },
+  { key: 'ufWarn',    name: 'GEN UNDER FREQ WARNING',   unit: '%',   value: 94,   min: 50,   max: 100,  dec: 0 },
+  { key: 'ufSd',      name: 'GEN UNDER FREQ SHUTDOWN',  unit: '%',   value: 90,   min: 50,   max: 100,  dec: 0 },
+  { key: 'ocWarn',    name: 'GEN OVERCURRENT WARNING',  unit: '%',   value: 105,  min: 50,   max: 200,  dec: 0 },
+  { key: 'olWarn',    name: 'GEN OVERLOAD WARNING',     unit: '%',   value: 105,  min: 50,   max: 200,  dec: 0 },
+  { key: 'ecmTimeout', name: 'ECM DATA LINK TIMEOUT',   unit: 's',   value: 3,    min: 1,    max: 60,   dec: 0 },
+  { key: 'mbAddr',    name: 'MODBUS SLAVE ADDRESS',     unit: '',    value: 1,    min: 1,    max: 247,  dec: 0 },
+  { key: 'mbBaud',    name: 'MODBUS BAUD RATE',         unit: '',    value: 2,    min: 0,    max: 6,    dec: 0, opts: ['2400', '4800', '9600', '19200', '38400', '57600', '115200'] },
+  { key: 'rpmEn',     name: 'REDUCED POWER MODE',       unit: '',    value: 1,    min: 0,    max: 1,    dec: 0, opts: ['DISABLED', 'ENABLED'] },
+  { key: 'rpmDelay',  name: 'REDUCED POWER DELAY',      unit: 'min', value: 30,   min: 1,    max: 120,  dec: 0 },
+  { key: 'kwrEn',     name: 'KW RELAY TRIP ENABLE',     unit: '',    value: 0,    min: 0,    max: 1,    dec: 0, opts: ['NO', 'YES'] },
+  { key: 'kwrTrip',   name: 'KW RELAY TRIP LEVEL',      unit: '%',   value: 80,   min: 10,   max: 150,  dec: 0 },
+  { key: 'kwrReset',  name: 'KW RELAY RESET LEVEL',     unit: '%',   value: 70,   min: 10,   max: 150,  dec: 0 },
+  { key: 'kwrDelay',  name: 'KW RELAY TRIP DELAY',      unit: 's',   value: 5,    min: 0,    max: 120,  dec: 0 },
+  { key: 'relay1',    name: 'RELAY OUTPUT 1 FUNCTION',  unit: '',    value: 0,    min: 0,    max: 8,    dec: 0, opts: null },
+  { key: 'relay2',    name: 'RELAY OUTPUT 2 FUNCTION',  unit: '',    value: 2,    min: 0,    max: 8,    dec: 0, opts: null }
 ];
+const RELAY_FUNCS = ['COMMON ALARM', 'COMMON SHUTDOWN', 'ENGINE RUNNING', 'BREAKER CLOSED', 'KW RELAY TRIP', 'LOAD SHED', 'FUEL PUMP', 'COOLDOWN', 'NOT USED'];
+SP_DEFAULTS.forEach(s => { if (s.key === 'relay1' || s.key === 'relay2') s.opts = RELAY_FUNCS; });
 const PRIME_S = 20;                                   /* fuel priming run time (training value) */
 const DAY_NAMES = ['EVERY DAY', 'SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 
@@ -382,7 +428,8 @@ function makeController() {
     smiResetH: null, smiResetDay: 0, dayNow: 0,     // service interval: hours and calendar day at last reset
     idle: false, vSet: RATED_V, hzSet10: 600,        // Control menu: idle/rated, desired volts / Hz x10
     fuel: 70, pump: false, pumpAuto: false, fuelMan: 0, pumpFail: false,   // day tank; fuelMan 0 auto, 1 manual start, -1 manual stop
-    prime: 0, primeDone: false, pctActive: false, clock: { dow: 0, min: 0 }, wasRunning: false
+    prime: 0, primeDone: false, pctActive: false, clock: { dow: 0, min: 0 }, wasRunning: false,
+    startDelayT: 0, breaker: false, kwRelay: false, kwRelayT: 0, hornT: 0, hornOff: false
   };
 }
 
@@ -402,6 +449,7 @@ function allocEvent(g) {
 }
 
 function raise(g, e) {
+  g.hornOff = false; g.hornT = 0;                    /* a new event sounds the horn again */
   e.status = EVS.PRESENT; e.acked = false; e.count = (e.count || 0) + 1;
   e.lastH = g.v.hours; e.seq = ++g.seq;
 }
@@ -455,14 +503,14 @@ function updateLamps(g) {
   }
   g.amber = aFl ? LAMP.FLASH : aOn ? LAMP.SOLID : LAMP.OFF;
   g.red = rFl ? LAMP.FLASH : rOn ? LAMP.SOLID : LAMP.OFF;
-  g.horn = aFl || rFl;
+  g.horn = !g.hornOff && ((spVal(g, 'hornWarn') && aFl) || rFl);
   if (g.lampTest) g.amber = g.red = LAMP.SOLID;
 }
 
-function condition(g, code, active, dt) {
+function condition(g, code, active, dt, delay) {
   if (active) {
     g.condT[code] = (g.condT[code] || 0) + dt;
-    if (g.condT[code] >= EV_DEFS[code].delay) occurCode(g, code);
+    if (g.condT[code] >= (delay != null ? delay : EV_DEFS[code].delay)) occurCode(g, code);
   } else {
     g.condT[code] = 0;
     clearCondition(findCode(g, code));
@@ -485,7 +533,25 @@ function protections(g, dt) {
   condition(g, 'OVERSPEED_SD', g.dataOk && v.rpm >= spVal(g, 'overspeed'), dt);
   condition(g, 'LOW_BATT_WARN', g.dataOk && v.state !== ENG.STARTING && g.state !== CS.STARTING &&
             v.battery * 10 < spVal(g, 'battLow'), dt);
-  condition(g, 'ECM_LINK', !g.dataOk, dt);
+  condition(g, 'ECM_LINK', !g.dataOk, dt, spVal(g, 'ecmTimeout'));
+  condition(g, 'LOW_COOL_WARN', coolOk && v.coolant < spVal(g, 'lowCoolWarn'), dt);
+  /* generator protection: percent of rated (480 V, 60 Hz, 283 A, 200 kW), armed 5 s after reaching rated */
+  const genArmed = g.dataOk && g.state === CS.RUNNING && !g.idle && g.stateT >= 5;
+  const pV = v.vll / RATED_V * 100, pF = v.hz / 60 * 100, pA = v.amps / RATED_A * 100, pK = v.kw / RATED_KW * 100;
+  condition(g, 'GEN_OV_WARN', genArmed && pV >= spVal(g, 'ovWarn'), dt);
+  condition(g, 'GEN_OV_SD', genArmed && pV >= spVal(g, 'ovSd'), dt);
+  condition(g, 'GEN_UV_WARN', genArmed && pV <= spVal(g, 'uvWarn'), dt);
+  condition(g, 'GEN_UV_SD', genArmed && pV <= spVal(g, 'uvSd'), dt);
+  condition(g, 'GEN_OF_WARN', genArmed && pF >= spVal(g, 'ofWarn'), dt);
+  condition(g, 'GEN_OF_SD', genArmed && pF >= spVal(g, 'ofSd'), dt);
+  condition(g, 'GEN_UF_WARN', genArmed && pF <= spVal(g, 'ufWarn'), dt);
+  condition(g, 'GEN_UF_SD', genArmed && pF <= spVal(g, 'ufSd'), dt);
+  condition(g, 'GEN_OC_WARN', genArmed && pA >= spVal(g, 'ocWarn'), dt);
+  condition(g, 'GEN_OL_WARN', genArmed && pK >= spVal(g, 'olWarn'), dt);
+  condition(g, 'LOAD_SHED', genArmed && !!spVal(g, 'lsEn') && pK >= spVal(g, 'lsKw'), dt, spVal(g, 'lsDelay'));
+  /* programmable kW relay: trips above the trip level after the delay, resets below the reset level */
+  if (spVal(g, 'kwrEn') && genArmed && pK >= spVal(g, 'kwrTrip')) { g.kwRelayT += dt; if (g.kwRelayT >= spVal(g, 'kwrDelay')) g.kwRelay = true; }
+  else { g.kwRelayT = 0; if (!spVal(g, 'kwrEn') || !genArmed || pK < spVal(g, 'kwrReset')) g.kwRelay = false; }
   if (g.smiResetH === null) g.smiResetH = v.hours;   // first run: start the interval now
   condition(g, 'SMI_WARN', smiDue(g), dt);
 }
@@ -546,8 +612,9 @@ function gcTick(g, dt, v, linkUp, dtcs, requestedLoad) {
       g.runRequest = false;
       if (wantRun(g)) {
         if (sd) { if (g.mode === MODE.RUN) { g.mode = MODE.STOP; say(g, 'RESET SHUTDOWN TO START'); } }
-        else { g.crankAttempt = 1; g.cranks++; enter(g, CS.STARTING); }
-      }
+        else if (g.mode === MODE.AUTO && g.startDelayT < spVal(g, 'startDelay')) g.startDelayT += dt;   /* AUTO start delay */
+        else { g.startDelayT = 0; g.crankAttempt = 1; g.cranks++; enter(g, CS.STARTING); }
+      } else g.startDelayT = 0;
       break;
     case CS.STARTING:
       g.runRequest = true;
@@ -584,11 +651,13 @@ function gcTick(g, dt, v, linkUp, dtcs, requestedLoad) {
       g.runRequest = false;
       if ((!g.dataOk || v.state === ENG.STOPPED || v.rpm < 30) && g.stateT > 1) enter(g, CS.STOPPED);
   }
-  g.loadPct = g.state === CS.RUNNING && !g.idle ? requestedLoad : 0;   // breaker open at idle
+  g.breaker = g.state === CS.RUNNING && !g.idle && g.stateT >= spVal(g, 'bkrDelay') && !sd;   // closes after the delay at rated
+  g.loadPct = g.breaker ? requestedLoad : 0;
   pctTick(g); fuelTick(g, dt, v.state === ENG.RUNNING); primeTick(g, dt);
   if (g.wasRunning && g.state === CS.STOPPED) { g.idle = false; g.vSet = RATED_V; g.hzSet10 = 600; }   // back to rated / nominal after a stop
   g.wasRunning = g.state !== CS.STOPPED;
   updateLamps(g);
+  if (g.horn) { g.hornT += dt; const ht = spVal(g, 'hornTime'); if (ht > 0 && g.hornT >= ht * 60) { g.hornOff = true; updateLamps(g); } }
 }
 
 /* keys */
@@ -623,7 +692,7 @@ function sortedEvents(g) {
 if (typeof module !== 'undefined') {
   module.exports = { ENG, FAULT, MODE, CS, EVT, EVS, LAMP, makeEngine, engineStep, ecuDtcs, makeController,
     gcTick, smiHoursLeft, smiDaysLeft, smiDue, resetSmi, keyRun, keyAuto, keyStop, keyAck, keyReset, bypassCooldown, resetCounters, sortedEvents,
-    STATE_NAMES, MODE_NAMES, STATUS_NAMES, spVal, keyPrime, PRIME_S };
+    STATE_NAMES, MODE_NAMES, STATUS_NAMES, spVal, keyPrime, PRIME_S, RELAY_FUNCS };
 }
 
 
@@ -742,6 +811,9 @@ sec.level = minLevel();
 /* level needed to change each setpoint / run each function */
 const SP_LEVEL = { cooldown: 1, crankTime: 2, cranks: 2, battLow: 2, oilWarn: 2, coolWarn: 2,
                    oilSd: 3, coolSd: 3, overspeed: 3, smiHours: 3, smiDays: 3,
+                   startDelay: 2, bkrDelay: 2, lsEn: 2, lsKw: 2, lsDelay: 2, lowCoolWarn: 2, hornWarn: 2, hornTime: 2,
+                   ovWarn: 2, ovSd: 3, uvWarn: 2, uvSd: 3, ofWarn: 2, ofSd: 3, ufWarn: 2, ufSd: 3, ocWarn: 2, olWarn: 2,
+                   ecmTimeout: 3, mbAddr: 2, mbBaud: 2, rpmEn: 1, rpmDelay: 1, kwrEn: 2, kwrTrip: 2, kwrReset: 2, kwrDelay: 2, relay1: 2, relay2: 2,
                    oilWarnIdle: 2, oilSdIdle: 3, fuelOn: 2, fuelOff: 2, fuelWarn: 2, fuelSd: 3, pctEn: 2, pctDay: 2, pctStart: 2, pctDur: 2 };
 const ACT_LEVEL = { resetcnt: 3, smireset: 3 };
 const needFor = it => it.kind === 'sp' ? (SP_LEVEL[it.key] || 2) : it.kind === 'resetcnt' ? ACT_LEVEL.resetcnt :
@@ -773,14 +845,15 @@ const NA = label => ({ label, kind: 'na' });
 const SP = (label, key) => ({ label, kind: 'sp', key });
 const SUB = (label, title, items) => ({ label, kind: 'sub', menu: { title, items } });
 const SCR = (label, scr) => ({ label, kind: 'scr', scr });
+const IO_MENU = SUB('INPUTS & OUTPUTS', 'INPUTS & OUTPUTS', [SP('RELAY OUTPUT 1', 'relay1'), SP('RELAY OUTPUT 2', 'relay2')]);
 const MAIN = { title: 'MAIN MENU', items: [
-  SUB('VIEW', 'VIEW', [SCR('EVENT LOG', 'LOG'), SCR('GENSET OVERVIEW', 'GEN'), SCR('ENGINE OVERVIEW', 'ENG'), SCR('AC OVERVIEW', 'AC'), NA('I/O STATUS'), SCR('NETWORK STATUS', 'NET')]),
+  SUB('VIEW', 'VIEW', [SCR('EVENT LOG', 'LOG'), SCR('GENSET OVERVIEW', 'GEN'), SCR('ENGINE OVERVIEW', 'ENG'), SCR('AC OVERVIEW', 'AC'), SCR('I/O STATUS', 'IO'), SCR('NETWORK STATUS', 'NET')]),
   SUB('CONTROL', 'CONTROL', [SCR('VOLT/HZ CONTROL', 'VHZ'), SCR('IDLE/RATED', 'IDLE'), SCR('PROGRAM CYCLE TIMER', 'PCT'), SCR('FUEL TRANSFER', 'FUEL'), SCR('ENGINE FUEL PRIMING', 'PRIME')]),
-  SUB('CONFIGURE', 'CONFIGURE', [{ label: 'SECURITY', kind: 'sub', menu: SEC_MENU }, NA('INPUTS & OUTPUTS'),
+  SUB('CONFIGURE', 'CONFIGURE', [{ label: 'SECURITY', kind: 'sub', menu: SEC_MENU }, IO_MENU,
     SUB('ALL SETPOINTS', 'ALL SETPOINTS', [
-      SUB('CONTROL', 'CONTROL', [SUB('AUTOMATIC START/STOP', 'AUTOMATIC START/STOP', [SP('COOLDOWN DURATION', 'cooldown')]),
-        NA('GENERATOR BREAKER CONTROL'), SUB('FUEL TRANSFER', 'FUEL TRANSFER', [SP('FUEL PUMP ON LEVEL', 'fuelOn'), SP('FUEL PUMP OFF LEVEL', 'fuelOff')]),
-        NA('LOAD SHED CONDITIONS')]),
+      SUB('CONTROL', 'CONTROL', [SUB('AUTOMATIC START/STOP', 'AUTOMATIC START/STOP', [SP('ENGINE START DELAY', 'startDelay'), SP('COOLDOWN DURATION', 'cooldown')]),
+        SUB('GENERATOR BREAKER CONTROL', 'GEN BREAKER CONTROL', [SP('BREAKER CLOSE DELAY', 'bkrDelay')]), SUB('FUEL TRANSFER', 'FUEL TRANSFER', [SP('FUEL PUMP ON LEVEL', 'fuelOn'), SP('FUEL PUMP OFF LEVEL', 'fuelOff')]),
+        SUB('LOAD SHED CONDITIONS', 'LOAD SHED CONDITIONS', [SP('LOAD SHED ENABLE', 'lsEn'), SP('KW LEVEL', 'lsKw'), SP('DELAY', 'lsDelay')])]),
       SUB('ENG MONITOR/PROTECTION', 'ENG MONITOR/PROTECTION', [
         SUB('BATTERY VOLTAGE MONITOR', 'BATTERY VOLTAGE MONITOR', [SP('LOW BATTERY VOLTAGE', 'battLow')]),
         SUB('CRANK/START COUNTERS', 'CRANK/START COUNTERS', [SP('CRANK DURATION', 'crankTime'), SP('NUMBER OF CRANKS', 'cranks')]),
@@ -789,9 +862,18 @@ const MAIN = { title: 'MAIN MENU', items: [
           SP('LOW IDLE PRES WARNING', 'oilWarnIdle'), SP('LOW IDLE PRES SHUTDOWN', 'oilSdIdle')]),
         SUB('ENGINE SPEED MONITOR', 'ENGINE SPEED MONITOR', [SP('OVERSPEED', 'overspeed')]),
         SUB('FUEL LEVEL MONITOR', 'FUEL LEVEL MONITOR', [SP('LOW LEVEL WARNING', 'fuelWarn'), SP('LOW LEVEL SHUTDOWN', 'fuelSd')]),
-        NA('ENHANCED ENGINE MONITOR'),
+        SUB('ENHANCED ENGINE MONITOR', 'ENHANCED ENGINE MONITOR', [SP('LOW COOLANT TEMP WARNING', 'lowCoolWarn')]),
         SUB('SERVICE MAINT INTERVAL', 'SERVICE MAINT INTERVAL', [SP('LEVEL 1 CYCLE INTERVAL HRS', 'smiHours'), SP('LEVEL 1 CYCLE INTERVAL DAYS', 'smiDays')])]),
-      NA('EVENTS'), NA('GEN MONITOR/PROTECTION'), NA('NETWORK'), NA('REDUCED POWER MODE'), NA('PROG KW RELAY TRIP'), NA('INPUTS & OUTPUTS')]),
+      SUB('EVENTS', 'EVENTS', [SP('HORN ON WARNINGS', 'hornWarn'), SP('HORN TIMEOUT', 'hornTime')]),
+      SUB('GEN MONITOR/PROTECTION', 'GEN MONITOR/PROTECTION', [
+        SUB('GEN OVER/UNDER VOLTAGE', 'GEN OVER/UNDER VOLTAGE', [SP('OVER VOLTAGE WARNING', 'ovWarn'), SP('OVER VOLTAGE SHUTDOWN', 'ovSd'), SP('UNDER VOLTAGE WARNING', 'uvWarn'), SP('UNDER VOLTAGE SHUTDOWN', 'uvSd')]),
+        SUB('GEN OVER/UNDER FREQUENCY', 'GEN OVER/UNDER FREQUENCY', [SP('OVER FREQ WARNING', 'ofWarn'), SP('OVER FREQ SHUTDOWN', 'ofSd'), SP('UNDER FREQ WARNING', 'ufWarn'), SP('UNDER FREQ SHUTDOWN', 'ufSd')]),
+        SUB('GEN OVERCURRENT', 'GEN OVERCURRENT', [SP('OVERCURRENT WARNING', 'ocWarn')]),
+        SUB('GEN OVERLOAD (KW)', 'GEN OVERLOAD (KW)', [SP('OVERLOAD WARNING', 'olWarn')])]),
+      SUB('NETWORK', 'NETWORK', [SP('ECM DATA LINK TIMEOUT', 'ecmTimeout'), SP('MODBUS SLAVE ADDRESS', 'mbAddr'), SP('MODBUS BAUD RATE', 'mbBaud')]),
+      SUB('REDUCED POWER MODE', 'REDUCED POWER MODE', [SP('REDUCED POWER MODE', 'rpmEn'), SP('DELAY', 'rpmDelay')]),
+      SUB('PROG KW RELAY TRIP', 'PROG KW RELAY TRIP', [SP('KW RELAY ENABLE', 'kwrEn'), SP('TRIP LEVEL', 'kwrTrip'), SP('RESET LEVEL', 'kwrReset'), SP('TRIP DELAY', 'kwrDelay')]),
+      IO_MENU]),
     SCR('ENGINE OPERATING HOURS', 'HOURS'),
     SUB('RESET COUNTERS', 'RESET COUNTERS', [{ label: 'RESET CRANK/START COUNTERS', kind: 'resetcnt' }, SCR('SERVICE MAINTENANCE INTERVAL', 'SMI')]),
     NA('TIME/DATE')]),
@@ -824,7 +906,15 @@ function menuSelect() {
   switch (it.kind) {
     case 'sub': ui.stack.push({ m: it.menu, sel: 0 }); break;
     case 'scr': go(it.scr, true); break;
-    case 'sp': if (!denied(needFor(it))) startEdit(it.key); break;
+    case 'sp': {
+      if (denied(needFor(it))) break;
+      const sp = g.sp.find(x => x.key === it.key);
+      if (sp.opts) {                                         /* list setpoint: OK steps to the next choice */
+        sp.value = sp.value >= sp.max ? sp.min : sp.value + 1; save();
+        g.msg = 'SETPOINT SAVED'; g.msgT = 1.5; lessonLog(`Setpoint ${sp.name} = ${fmtSp(sp, sp.value)}`);
+      } else startEdit(it.key);
+      break;
+    }
     case 'pres': g.psi = !g.psi; save(); break;
     case 'temp': g.fahrenheit = !g.fahrenheit; save(); break;
     case 'resetcnt': if (!denied(ACT_LEVEL.resetcnt)) { resetCounters(g); save(); g.msg = 'COUNTERS RESET'; g.msgT = 2; } break;
@@ -963,7 +1053,8 @@ function onKey(k) {
 }
 
 /* key input: pointer, with hold detection */
-function press(k) { if (ui.pressed[k]) return; sec.lastKey = performance.now(); ui.pressed[k] = true; ui.pressT[k] = performance.now(); els[k] && els[k].classList.add('down'); audioInit(); keyClick(); onKey(k); render(); }
+function press(k) { if (ui.pressed[k]) return; if (lcd.classList.contains('sleep')) { sec.lastKey = performance.now(); keyClick(); render(); return; }   /* reduced power: a key only wakes the display */
+  sec.lastKey = performance.now(); ui.pressed[k] = true; ui.pressT[k] = performance.now(); els[k] && els[k].classList.add('down'); audioInit(); keyClick(); onKey(k); render(); }
 function release(k) { ui.pressed[k] = false; els[k] && els[k].classList.remove('down'); }
 panel.addEventListener('pointerdown', e => {
   const b = e.target.closest('.key'); if (!b) return;
@@ -994,7 +1085,7 @@ const STAR = '****';
 const fmtTemp = (c, ok) => !ok ? STAR : g.fahrenheit ? Math.round(c * 9 / 5 + 32) + ' F' : Math.round(c) + ' C';
 const fmtPres = (k, ok) => !ok ? STAR : g.psi ? Math.round(k * 0.145038) + ' psi' : Math.round(k) + ' kPa';
 const fmtSp = (s, v) => s.key === 'pctStart' ? `${String(Math.floor(v / 100)).padStart(2, '0')}:${String(v % 100).padStart(2, '0')}` :
-  s.key === 'pctEn' ? (v ? 'YES' : 'NO') : s.key === 'pctDay' ? DAY_NAMES[v] :
+  s.opts ? s.opts[v] :
   (s.dec ? (v / 10).toFixed(1) : String(v)) + (s.unit ? ' ' + s.unit : '');
 const val = (ok, s) => ok ? s : STAR;
 function smiText() {
@@ -1013,6 +1104,10 @@ function rows(list) { for (let i = 0; i < 7; i++) { const x = list[i] || []; row
 function soft(a, b, c, d) { [a, b, c, d].forEach((t, i) => setText($('s' + i), t || '')); }
 function title(t) { setText($('ttl'), t); }
 
+function relayOn(f) {
+  return [g.amber !== LAMP.OFF || g.red !== LAMP.OFF, anyShutdown(g), g.state === CS.RUNNING || g.state === CS.COOLDOWN, g.breaker,
+          g.kwRelay, g.events.some(e => e.code === 'LOAD_SHED' && e.status === EVS.PRESENT), g.pump, g.state === CS.COOLDOWN, false][f];
+}
 function draw() {
   const v = g.v, ok = g.dataOk;
   let hl = -1;
@@ -1046,7 +1141,8 @@ function draw() {
       const r = [['CONTROL MODE', MODE_NAMES[g.mode]], ['ENGINE STATE', STATE_NAMES[g.state]],
         [cd ? 'COOLDOWN LEFT' : 'COOLDOWN TIME', cd ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : spVal(g, 'cooldown') + ':00'],
         ['REMOTE START', g.remoteStart ? 'ACTIVE' : g.pctActive ? 'CYCLE TIMER' : 'INACTIVE'], ['GENSET LOAD', g.loadPct + ' %'],
-        ['DAY TANK', Math.round(g.fuel) + ' %' + (g.pump ? ' PUMP ON' : '')]];
+        ['DAY TANK', Math.round(g.fuel) + ' %' + (g.pump ? ' PUMP ON' : '')], ['GEN BREAKER', g.breaker ? 'CLOSED' : 'OPEN']];
+      if (g.startDelayT > 0 && g.state === CS.STOPPED) r[1] = ['START DELAY', Math.ceil(spVal(g, 'startDelay') - g.startDelayT) + ' s'];
       if (g.state === CS.STARTING || g.state === CS.CRANK_REST) r.push(['CRANK ATTEMPT', `${g.crankAttempt} OF ${spVal(g, 'cranks')}`]);
       rows(r); soft(); break;
     }
@@ -1114,7 +1210,15 @@ function draw() {
       const ecmOk = ok, passive = sim.canRec > 127;
       const fps = ecmOk ? 44 + Math.round(Math.random() * 3) : 0;
       rows([['PRIMARY DATALINK (J1939)', ''], ['  CAN STATE', passive ? 'ERROR PASSIVE' : 'OK'], ['  ECM FRAMES / s', String(fps)],
-            ['  RX ERROR COUNT', String(sim.canRec)], ['ENGINE ECM', ecmOk ? 'COMMUNICATING' : 'NO DATA'], ['RS-485 SCADA DATA LINK', ''], ['  MODBUS', 'NOT FITTED']]);
+            ['  RX ERROR COUNT', String(sim.canRec)], ['ENGINE ECM', ecmOk ? 'COMMUNICATING' : 'NO DATA'], ['RS-485 SCADA DATA LINK', ''], [`  MODBUS ID ${spVal(g, 'mbAddr')} ${['2400', '4800', '9600', '19200', '38400', '57600', '115200'][spVal(g, 'mbBaud')]}`, 'NOT FITTED']]);
+      soft(); break;
+    }
+    case 'IO': {
+      title('I/O STATUS');
+      const rel = n => { const f = spVal(g, 'relay' + n); return [`RELAY ${n} ${RELAY_FUNCS[f]}`, f === 8 ? '----' : relayOn(f) ? 'ON' : 'OFF']; };
+      rows([['DI 1 REMOTE START', g.remoteStart ? 'ACTIVE' : 'INACTIVE'], ['DI 2 EMERGENCY STOP', 'INACTIVE'], rel(1), rel(2),
+            ['GEN BREAKER', g.breaker ? 'CLOSED' : 'OPEN'], ['KW RELAY', spVal(g, 'kwrEn') ? (g.kwRelay ? 'TRIPPED' : 'OFF') : 'DISABLED'],
+            ['FUEL PUMP OUTPUT', g.pump ? 'ON' : 'OFF']]);
       soft(); break;
     }
     case 'VHZ':
@@ -1190,6 +1294,8 @@ function render() {
   $('pop').classList.toggle('show', ui.bypass || !!ui.confirm);
   setText($('popq'), ui.confirm ? ui.confirm.q : 'BYPASS COOLDOWN?');
   lcd.classList.toggle('test', g.lampTest);
+  const sleep = !!spVal(g, 'rpmEn') && g.state === CS.STOPPED && !anyShutdown(g) && performance.now() - sec.lastKey > spVal(g, 'rpmDelay') * 60000 && !guide;
+  lcd.classList.toggle('sleep', sleep); panel.classList.toggle('sleep', sleep);
 }
 
 /* ---------- sound: engine, starter, alarm horn, key clicks (Web Audio, all synthesised) ---------- */
@@ -1667,6 +1773,21 @@ const TASKS = [
       { key: 'AUTO', say: 'Press AUTO.' },
       { wait: () => g.state === CS.RUNNING, timeout: 45000, say: 'The cycle timer starts the genset…' },
       { read: 1, say: 'Done. It runs for 2 min, then cools down and stops, and stays in AUTO.' } ]; } },
+  { id: 'ov', t: 'Set and test the over voltage warning', d: 'All Setpoints > Gen Monitor/Protection, then trip it with Volt/Hz. Level 2.', steps: () => {
+    const old = spv('ovWarn');
+    return [...PREP.running(), ...PREP.level(2),
+      ...nav('CONFIGURE', 'ALL SETPOINTS', 'GEN MONITOR/PROTECTION', 'GEN OVER/UNDER VOLTAGE', 'OVER VOLTAGE WARNING'),
+      { digits: 'ed', target: () => '104', say: 'Set 104 % (about 499 V on a 480 V genset): ◀ ▶ digit, ▲ ▼ value.' },
+      { key: 'OK', say: 'Press OK to save.' },
+      { key: 'MENU', say: 'Now raise the voltage to test it. Press MENU.' },
+      ...nav('CONTROL', 'VOLT/HZ CONTROL').slice(1),
+      { key: 'UP', n: 11, say: 'Press ▲ 11 times: desired voltage 502 V.' },
+      { wait: () => g.amber !== LAMP.OFF, timeout: 12000, say: 'Above 104 % for 3 s the warning comes in: amber lamp and horn…' },
+      { key: 'ACK', say: 'Press ACK to silence the horn.' },
+      { key: 'OK', say: 'Press OK to go back to nominal 480 V.' },
+      { wait: () => g.v.vll < 490, timeout: 6000, say: 'Voltage back to normal: the warning goes INACTIVE.' },
+      { run() { setSp('ovWarn', old); lessonLog(`Guide: over voltage warning set back to ${old} %`); }, ms: 1500, say: `Setting the warning back to ${old} %…` },
+      { read: 1, say: 'Done. Check the event log: GEN OVER VOLTAGE WARNING.' } ]; } },
   { id: 'l3', t: 'Get security level 3 (phone-in)', d: 'Read the 16-digit number to the dealer, enter the response.', steps: () => [
     ...PREP.idle(), { run() { sec.level = minLevel(); }, ms: 10, prep: true },
     ...nav('CONFIGURE', 'SECURITY', 'ENTER LEVEL 3'),
